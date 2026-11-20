@@ -977,8 +977,14 @@ export default class Spaces extends View {
     // the row keeps the summary its agent last gave, with a moon.
     // ponytail: summaries of closed terminals stay in localStorage; prune them if the list grows large.
     const terminal = label.lead?.terminal;
-    // A comment page with no agent at work: its chat pane leads the tab.
-    const page = !split && label.lead?.mod === "conductr-chat";
+    // A comment page: a chat pane whose backend, once Fix with Claude starts one, is in a thread's folder
+    // (its argv, and its conductr.chat label after a restore).
+    const threads = (pane) => {
+      const one = terminals().find((candidate) => candidate.address === pane.terminal);
+      return /\/conductr-chat\/thread-/.test(`${(one?.argv ?? []).join(" ")} ${one?.labels?.["conductr.chat"] ?? ""}`);
+    };
+    const mine = ps.filter((p) => p.tab === c.id);
+    const page = !split && mine.some((p) => p.mod === "conductr-chat") && mine.every((p) => !p.terminal || threads(p));
     const asleep = !split && Boolean(program?.shell) && Boolean(terminals().find((one) => one.address === terminal)?.labels?.["agent.session"]);
     // A starting agent's title is still its terminal's address.
     if (!split && program?.agent && !c.named && ![c.name, terminal, this.summaries[terminal]].includes(label.name)) {
@@ -1040,7 +1046,8 @@ export default class Spaces extends View {
       })
       .child(split ? svg("mods/workspace-chrome/panel-right.svg").size(13).flex_none().text_color(t.dim)
         : asleep ? svg("mods/conductr-settings/lucide/moon.svg").size(13).flex_none().text_color(t.dim)
-        : page ? svg("mods/conductr-settings/lucide/message-square.svg").size(13).flex_none().text_color(t.dim) : leadIcon(c.status, program, t))
+        // It keeps its comment icon with Claude in it; the spinner still shows while Claude works.
+        : page && c.status !== "working" ? svg("mods/conductr-settings/lucide/message-square.svg").size(13).flex_none().text_color(t.dim) : leadIcon(c.status, program, t))
       .when(!split, (el) => el.child(div().flex_1().min_w(0).truncate()
         .child(c.zoomed && !ps.some((p) => p.tab === c.id && p.mod === "conductr-chat") ? `${name} Z` : name)))
       .when(Boolean(split), (el) => el.child(div().flex_shrink(1).min_w(0).truncate().child(name))
