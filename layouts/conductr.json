@@ -205,6 +205,13 @@
                           "content": {
                             "mod": "conductr-source-control"
                           }
+                        },
+                        {
+                          "id": "checks",
+                          "type": "block",
+                          "content": {
+                            "mod": "conductr-checks"
+                          }
                         }
                       ],
                       "active": "changes"

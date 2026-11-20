@@ -6,7 +6,7 @@
 
 import { View, div, svg, image } from "gpui-kit";
 import { h_flex } from "gpui-base";
-import { panes, props, run, theme, home, layout, shared, terminals, exec } from "herdr";
+import { panes, props, run, theme, home, layout, shared, terminals, exec, spaces } from "herdr";
 
 // Match the first visible tab frame, including the active child of a stack.
 function paneFrame(node) {
@@ -91,13 +91,15 @@ export default class Pane extends View {
     if (!p) return div();
     // A conductr-viewer pane shows its file: the name, then the folder it's in.
     const viewed = p.mod === "conductr-viewer" ? shared("conductr-viewer")?.[p.tab]?.file : null;
+    // A comment page (a viewer with no file, in the tab conductr-checks named for it) shows that name.
+    const page = p.mod === "conductr-viewer" && !viewed ? spaces().flatMap((s) => s.tabs).find((c) => c.id === p.tab && c.named)?.name : null;
     // A chat pane shows its backend's agent, folder and status.
     const chat = chatTab(p);
     const shown = p.mod === "conductr-chat" && chat ? chat.backend : p;
-    const name = viewed ? viewed.split("/").pop()
-      : ((shown.program?.agent || shown.program?.shell) && shown.program.name) || (shown === p ? p.title : "") || shown.program?.name || "shell";
+    const name = viewed ? viewed.split("/").pop() : page
+      ?? (((shown.program?.agent || shown.program?.shell) && shown.program.name) || (shown === p ? p.title : "") || shown.program?.name || "shell");
     const where = viewed ? folder(viewed.slice(0, viewed.lastIndexOf("/"))) : folder(shown.cwd);
-    const pic = icon(shown.program, 14, t.dim);
+    const pic = page ? svg("mods/conductr-settings/lucide/message-square.svg").size(14).flex_none().text_color(t.dim) : icon(shown.program, 14, t.dim);
     const st = shown.status;
     const pane = p.pane;
     const bottom = paneFrame(layout())?.header?.position === "bottom";

@@ -6,8 +6,9 @@
 
 import { View, div, svg, image } from "gpui-kit";
 import { v_flex, h_flex, ScrollHandle } from "gpui-base";
-import { spaces, machines, panes, terminals, focused, run as herdrRun, openOverlay, exec, hc, theme, shared, setShared, watchFolder, window, layout, pickFolder } from "herdr";
+import { spaces, machines, panes, terminals, focused, run as herdrRun, openOverlay, exec, hc, theme, shared, setShared, watchFolder, window, layout, pickFolder, readTextFile } from "herdr";
 import { repoKey } from "./repo-key.js";
+import { jobs, checkCounts, reviewers, reviewing, summary, repoOf } from "./prs.js";
 
 const PICK_FOLDER = "conductr-menu.pick-folder";
 // The main area's stack: the tab ("main") or conductr-chat's Create screen ("create").
@@ -93,6 +94,8 @@ function paneLabel(p) {
   // A viewer pane is named after the file it shows.
   const viewed = p.mod === "conductr-viewer" ? shared("conductr-viewer")?.[p.tab]?.file : null;
   if (viewed) return viewed.split("/").pop();
+  // With no file it is a comment page (conductr-checks), in a tab that carries its name.
+  if (p.mod === "conductr-viewer") return "Comment";
   if (!p.terminal) return p.title || p.mod;
   if (p.program?.shell) return p.cwd ? base(p.cwd) || "/" : "Shell";
   const summary = summaryOf(p.title);
@@ -109,25 +112,18 @@ const indentOf = (level) => 8 + level * INDENT;
 const UNREAD = "conductr-spaces.unread";
 const PR_EVERY = 60000;
 
-// The latest run of each check (reruns repeat a name), counted as failing or pending. Graphite's
-// mergeability check stays in progress until the PRs below in the stack merge, so a waiting one doesn't count.
-function checkCounts(rollup) {
-  const latest = new Map();
-  for (const run of rollup) {
-    const name = `${run.workflowName ?? ""}/${run.name ?? run.context}`;
-    if ((run.startedAt ?? "") >= (latest.get(name)?.startedAt ?? "")) latest.set(name, run);
-  }
-  let failing = 0, pending = 0;
-  for (const run of latest.values()) {
-    if (run.name === "Graphite / mergeability_check" && run.status !== "COMPLETED") continue;
-    if (run.__typename === "StatusContext") {
-      if (run.state === "PENDING" || run.state === "EXPECTED") pending++;
-      else if (run.state !== "SUCCESS") failing++;
-    } else if (run.status !== "COMPLETED") pending++;
-    else if (!["SUCCESS", "SKIPPED", "NEUTRAL", "CANCELLED", "STALE"].includes(run.conclusion)) failing++;
-  }
-  return { failing, pending };
-}
+// The store of the shown spaces' pull requests, for conductr-tabs' header and conductr-checks (and its panel tab's
+// count): space id -> { branch, prs }, the branch's PR and those of its Graphite stack, top first. Each PR:
+// { number, title, url, state, isDraft, mergeable, reviewDecision, base, branch, current, checks: { failing, pending },
+// jobs, tree, reviewing, summary } (prs.js makes the last four; tree.unknown: its threads couldn't be asked for). Only this mod asks GitHub; a space keeps
+// what it last showed until it is shown again.
+const STACKS = "conductr-spaces.stacks";
+// Set to the time by a reader (conductr-checks' refresh) to have the shown space asked again now.
+const REFRESH = "conductr-spaces.refresh";
+const STACK_FIELDS = "number,title,url,state,isDraft,mergeable,reviewDecision,baseRefName,statusCheckRollup";
+// Only the start of each thread's first comment: a title is all that's shown, and CodeRabbit's bodies are long.
+const THREADS = ".data.repository | map_values(.reviewThreads.nodes | map({id, isResolved, isOutdated, path, line} + (.comments.nodes[0] | {login: .author.login, url, body: .body[0:1000]})))";
+const mainBranches = () => new Set(shared("conductr-settings.main-branches") ?? ["main", "master", "main-dev"]);
 
 // What a PR needs next, with the same rules and colors as conductr-tabs' PR header (less its
 // uncommitted changes, which only the shown space knows). Open PRs without checks yet stay plain.
@@ -248,6 +244,7 @@ export default class Spaces extends View {
     const due = this.due(now, sp, ps);
     if (due.size) this.refreshGit(due, cx);
     this.duePrs(now, sp, ps, cx);
+    this.dueStack(now, sp, ps, cx);
     this.syncStatus(sp, ps);
     this.shareCurrent(sp, ps);
     if (sp.some((s) => !this.shown.has(s.id)) || this.orderingDue(now)) cx.notify();
@@ -271,7 +268,7 @@ export default class Spaces extends View {
   duePrs(now, sp, ps, cx) {
     // Coming back to the window or going to another space asks again, at most every 5 seconds.
     const active = Boolean(window()?.active), space = sp.find((s) => s.active)?.id;
-    if ((active && !this.wasActive) || space !== this.prSpace) this.prNudged = true;
+    if ((active && !this.wasActive) || space !== this.prSpace) this.prNudged = this.stackNudged = true;
     this.wasActive = active;
     this.prSpace = space;
     if (this.prBusy) return;
@@ -296,7 +293,7 @@ export default class Spaces extends View {
           ]);
           if (r.code !== 0) return;
           const details = {};
-          if (open?.code === 0) for (const pr of JSON.parse(open.stdout)) details[pr.number] = { mergeable: pr.mergeable, reviewDecision: pr.reviewDecision, checks: checkCounts(pr.statusCheckRollup ?? []) };
+          if (open?.code === 0) for (const pr of JSON.parse(open.stdout)) details[pr.number] = { mergeable: pr.mergeable, reviewDecision: pr.reviewDecision, checks: checkCounts(jobs(pr.statusCheckRollup)) };
           const byBranch = {};
           for (const pr of JSON.parse(r.stdout)) byBranch[pr.headRefName] ??= { ...pr, ...details[pr.number] };
           this.prs[repo] = byBranch;
@@ -305,6 +302,87 @@ export default class Spaces extends View {
       this.prBusy = false;
       cx.notify();
     });
+  }
+
+  // The shown space's pull requests in full (STACKS): asked every 20 seconds while checks run or CodeRabbit
+  // reviews, else every PR_EVERY, and sooner when nudged: the window is back, another space or branch, REFRESH.
+  dueStack(now, sp, ps, cx) {
+    const space = sp.find((s) => s.active), g = space && this.git[where(space, ps)];
+    if (!g || this.stackBusy) return;
+    const key = JSON.stringify([space.id, g.repo, g.branch, shared(REFRESH) ?? 0]);
+    const every = this.stackNudged ? 5000 : this.stackLive ? 20000 : PR_EVERY;
+    if (key === this.stackKey && !(window()?.active && now - this.stackAt > every)) return;
+    this.stackNudged = false;
+    this.stackKey = key;
+    this.stackAt = now;
+    this.stackBusy = true;
+    cx.spawn(async () => {
+      try {
+        const all = shared(STACKS) ?? {}, known = new Set(spaces().map((s) => s.id));
+        const prs = await this.loadStack(g, space.machine ?? null, all[space.id]?.prs ?? []);
+        this.stackLive = prs.some((pr) => pr.summary.running || pr.summary.pending || pr.reviewing);
+        const next = Object.fromEntries(Object.entries({ ...all, [space.id]: { branch: g.branch, prs } }).filter(([id]) => known.has(id)));
+        if (JSON.stringify(next) !== JSON.stringify(all)) setShared(STACKS, next);
+      } catch {} // gh missing or logged out, the machine away: keep what it showed.
+      this.stackBusy = false;
+    });
+  }
+
+  // One `gh pr view` per PR of the stack and one GraphQL call for all their review threads.
+  // A lookup that fails (offline, rate limit) keeps what `shown` has for that PR.
+  async loadStack(g, on, shown) {
+    if (g.branch === "(detached)" || mainBranches().has(g.branch)) return [];
+    const gh = (args) => exec("gh", args, { cwd: g.top, on, timeout: 20000 }).catch(() => null);
+    const stack = await this.graphiteStack(g, on);
+    // A branch Graphite doesn't track (or hasn't submitted) can still have a PR.
+    if (!stack.some((pr) => pr.branch === g.branch)) {
+      const own = await gh(["pr", "view", g.branch, "--json", "number,url"]);
+      const was = shown.find((pr) => pr.branch === g.branch);
+      if (own?.code === 0) stack.unshift({ ...JSON.parse(own.stdout), branch: g.branch });
+      else if (was && !/no pull requests found/i.test(own?.stderr ?? "")) stack.unshift({ number: was.number, url: was.url, branch: g.branch });
+    }
+    if (!stack.length) return [];
+    const [owner, name] = repoOf(stack[0].url);
+    // ponytail: the first 100 threads of each PR; page them if a PR ever has more.
+    const query = `query{repository(owner:"${owner}",name:"${name}"){${stack.map((pr) =>
+      `p${pr.number}:pullRequest(number:${pr.number}){reviewThreads(first:100){nodes{id isResolved isOutdated path line comments(first:1){nodes{author{login} url body}}}}}`).join(" ")}}}`;
+    const [threads, ...views] = await Promise.all([
+      gh(["api", "graphql", "-f", `query=${query}`, "--jq", THREADS]),
+      ...stack.map((pr) => gh(["pr", "view", String(pr.number), "--json", STACK_FIELDS])),
+    ]);
+    const byPr = threads?.code === 0 ? JSON.parse(threads.stdout) : null;
+    return stack.map((pr, at) => {
+      const was = shown.find((old) => old.number === pr.number);
+      if (views[at]?.code !== 0) return was;
+      const data = JSON.parse(views[at].stdout), jobList = jobs(data.statusCheckRollup), busy = reviewing(jobList);
+      // Threads that couldn't be asked for and were never shown are unknown, not none.
+      const tree = byPr ? reviewers(byPr[`p${pr.number}`], busy) : was?.tree ?? { ...reviewers([], busy), unknown: true };
+      return { number: data.number, title: data.title, url: data.url, state: data.state, isDraft: data.isDraft, mergeable: data.mergeable,
+        reviewDecision: data.reviewDecision, base: data.baseRefName, branch: pr.branch, current: pr.branch === g.branch,
+        checks: checkCounts(jobList), jobs: jobList, tree, reviewing: busy, summary: summary(jobList, tree) };
+    }).filter(Boolean);
+  }
+
+  // The branch's Graphite stack with open PRs, top first, as conductr-source-control lists it: the branches
+  // above it, itself, then down to trunk. Read from Graphite's files: `gt state` writes under .git.
+  async graphiteStack(g, on) {
+    const common = JSON.parse(g.repo)[1];
+    const [db, refs, info] = await Promise.all([
+      exec("sqlite3", ["-readonly", "-json", `file:${encodeURI(common)}/.graphite_metadata.db?immutable=1`,
+        "select branch_name name, parent_branch_name parent from branch_metadata"], { on }).catch(() => null),
+      exec("git", ["--no-optional-locks", "for-each-ref", "--format=%(refname:short)", "refs/heads"], { cwd: g.top, on }).catch(() => null),
+      readTextFile(`${common}/.graphite_pr_info`, { on }).catch(() => null),
+    ]);
+    const local = new Set((refs?.stdout ?? "").split("\n"));
+    const branches = db?.code === 0 && db.stdout.trim() ? JSON.parse(db.stdout).filter((b) => local.has(b.name)) : [];
+    const parent = Object.fromEntries(branches.map((b) => [b.name, b.parent]));
+    const prs = {};
+    try { for (const pr of JSON.parse(info).prInfos ?? []) prs[pr.headRefName] = pr; } catch {}
+    const names = [];
+    const above = (name) => { for (const child of branches.filter((b) => b.parent === name)) { above(child.name); names.push(child.name); } };
+    if (parent[g.branch]) above(g.branch);
+    for (let name = g.branch, seen = new Set(); name && !seen.has(name); name = parent[name]) { seen.add(name); names.push(name); }
+    return names.filter((name) => prs[name]?.state === "OPEN").map((name) => ({ number: prs[name].prNumber, url: prs[name].url, branch: name }));
   }
 
   // A worktree's icon: its PR's state, else a plain branch.
@@ -527,10 +605,10 @@ export default class Spaces extends View {
     });
   }
 
-  menu(w) {
+  menu(w, shift = false) {
     // A popup is as tall as its items; height is only the most.
     // Flyout: room on the right for Set status's submenu.
-    openOverlay({ mod: "conductr-menu", kind: "popup", frame: "none", width: 400, height: 380, props: { tab: "space", target: { id: w.id }, flyout: true } });
+    openOverlay({ mod: "conductr-menu", kind: "popup", frame: "none", width: 400, height: 380, props: { tab: "space", target: { id: w.id }, flyout: true, shift } });
   }
 
   orderingDue(now) {
@@ -750,7 +828,7 @@ export default class Spaces extends View {
         else if (drag === w.id) this.toggleFold(w.id);
         cx.notify();
       })
-      .on_mouse_down("right", () => this.menu(w))
+      .on_mouse_down("right", (e) => this.menu(w, e.modifiers.shift))
       .child(this.avatar(owner, t, g))
       .child(g ? this.treeIcon(w, g, t) : div().w(21).flex_none())
       // A main checkout's name in italics: rows of worktrees and checkouts look alike here.
@@ -813,7 +891,7 @@ export default class Spaces extends View {
         } else if (from === w.id) this.toggleFold(w.id);
         cx.notify();
       })
-      .on_mouse_down("right", () => this.menu(w))
+      .on_mouse_down("right", (e) => this.menu(w, e.modifiers.shift))
       .children(guides(tree ? 1 : 0, t))
       .child(
         h_flex()
@@ -901,6 +979,8 @@ export default class Spaces extends View {
     // the row keeps the summary its agent last gave, with a moon.
     // ponytail: summaries of closed terminals stay in localStorage; prune them if the list grows large.
     const terminal = label.lead?.terminal;
+    // A comment page: conductr-viewer alone in its tab, with no file to show.
+    const page = !split && label.lead?.mod === "conductr-viewer" && !shared("conductr-viewer")?.[c.id];
     const asleep = !split && Boolean(program?.shell) && Boolean(terminals().find((one) => one.address === terminal)?.labels?.["agent.session"]);
     // A starting agent's title is still its terminal's address.
     if (!split && program?.agent && !c.named && ![c.name, terminal, this.summaries[terminal]].includes(label.name)) {
@@ -961,7 +1041,8 @@ export default class Spaces extends View {
         openOverlay({ mod: "conductr-menu", kind: "popup", width: 200, props: { tab: split ? "split" : "tab", target: { id: c.id, space: w.id, agent: ps.some((p) => p.tab === c.id && p.program?.agent) } } });
       })
       .child(split ? svg("mods/workspace-chrome/panel-right.svg").size(13).flex_none().text_color(t.dim)
-        : asleep ? svg("mods/conductr-settings/lucide/moon.svg").size(13).flex_none().text_color(t.dim) : leadIcon(c.status, program, t))
+        : asleep ? svg("mods/conductr-settings/lucide/moon.svg").size(13).flex_none().text_color(t.dim)
+        : page ? svg("mods/conductr-settings/lucide/message-square.svg").size(13).flex_none().text_color(t.dim) : leadIcon(c.status, program, t))
       .when(!split, (el) => el.child(div().flex_1().min_w(0).truncate()
         .child(c.zoomed && !ps.some((p) => p.tab === c.id && p.mod === "conductr-chat") ? `${name} Z` : name)))
       .when(Boolean(split), (el) => el.child(div().flex_shrink(1).min_w(0).truncate().child(name))

@@ -44,28 +44,6 @@ function sendToClaude(claude, text, title) {
   });
 }
 
-const PR_FIELDS = "number,url,state,isDraft,mergeable,reviewDecision,baseRefName,statusCheckRollup";
-
-// The latest run of each check (reruns repeat a name), counted as failing or pending. Graphite's
-// mergeability check stays in progress until the PRs below in the stack merge, so a waiting one doesn't count.
-function checkCounts(rollup) {
-  const latest = new Map();
-  for (const run of rollup ?? []) {
-    const name = `${run.workflowName ?? ""}/${run.name ?? run.context}`;
-    if ((run.startedAt ?? "") >= (latest.get(name)?.startedAt ?? "")) latest.set(name, run);
-  }
-  let failing = 0, pending = 0;
-  for (const run of latest.values()) {
-    if (run.name === "Graphite / mergeability_check" && run.status !== "COMPLETED") continue;
-    if (run.__typename === "StatusContext") {
-      if (run.state === "PENDING" || run.state === "EXPECTED") pending++;
-      else if (run.state !== "SUCCESS") failing++;
-    } else if (run.status !== "COMPLETED") pending++;
-    else if (!["SUCCESS", "SKIPPED", "NEUTRAL", "CANCELLED", "STALE"].includes(run.conclusion)) failing++;
-  }
-  return { failing, pending };
-}
-
 // conductr-spaces' status palette, so the PR header and the sidebar's PR icons match.
 const MARK = { ansi6: "#22a99a", ansi3: "#e3814f", ansi4: "#5b8def", ansi5: "#8b7cf6", ansi2: "#3fae6a", ansi1: "#d9649a" };
 
@@ -122,17 +100,6 @@ export default class Tabs extends View {
     if (!this.panels || typeof this.panels !== "object" || Array.isArray(this.panels)) this.panels = {};
     this.swipe = { acc: 0, steps: 0, at: 0, last: 0 };
     if (props?.side !== "panel") this.findApps(cx);
-    // The last PR seen per branch, shown at once when it's shown again while the lookup runs.
-    this.seen = new Map();
-    // A PR made after the branch was shown (Create PR) turns up within a minute; running checks within
-    // 20 seconds; a merge done in the browser as soon as the window is back in front.
-    cx.timer.every(1000, (cx) => {
-      const active = Boolean(window()?.active), back = active && !this.wasActive;
-      this.wasActive = active;
-      if (!active || !this.showingPr || !this.prWhere) return;
-      const since = Date.now() - (this.lookedAt ?? 0);
-      if ((back && since >= 5000) || since >= (this.pr?.checks.pending ? 20000 : 60000)) this.lookup(this.prWhere, cx);
-    });
   }
 
   // One tab per wheel notch. A touchpad or smooth-scrolling mouse sends many
@@ -158,24 +125,13 @@ export default class Tabs extends View {
     run(e.delta.y > 0 ? "tab.prev" : "tab.next");
   }
 
-  // The branch's GitHub compare page and its PR, if it has one.
-  lookup(where, cx) {
+  // The branch's GitHub compare page, for Create PR's menu.
+  findCompare(where, cx) {
     const [machine, cwd, branch] = JSON.parse(where);
-    this.lookedAt = Date.now();
     cx.spawn(async (cx) => {
-      const [remote, pr] = await Promise.all([
-        exec("git", ["remote", "get-url", "origin"], { cwd, on: machine }).catch(() => null),
-        exec("gh", ["pr", "view", branch, "--json", PR_FIELDS], { cwd, on: machine, timeout: 20000 }).catch(() => null),
-      ]);
-      if (this.prWhere !== where) return;
-      if (remote?.code === 0) this.compare = compareUrl(remote.stdout, branch);
-      // A failed lookup (offline, rate limit) keeps what was shown; only "no pull requests found" clears it.
-      if (pr?.code === 0) {
-        const data = JSON.parse(pr.stdout);
-        this.pr = { number: data.number, url: data.url, state: data.state, isDraft: data.isDraft, mergeable: data.mergeable,
-          reviewDecision: data.reviewDecision, base: data.baseRefName, checks: checkCounts(data.statusCheckRollup) };
-      } else if (/no pull requests found/i.test(pr?.stderr ?? "")) this.pr = null;
-      this.seen.set(where, { pr: this.pr, compare: this.compare });
+      const remote = await exec("git", ["remote", "get-url", "origin"], { cwd, on: machine }).catch(() => null);
+      if (this.prWhere !== where || remote?.code !== 0) return;
+      this.compare = compareUrl(remote.stdout, branch);
       cx.notify();
     });
   }
@@ -300,9 +256,10 @@ export default class Tabs extends View {
   }
 
   // What the PR needs next: a colored line and, when Claude can do it, the action that moves it on.
-  prStatus(pr, t) {
+  // Uncommitted changes are the tab's own, so only its PR (`own`) shows them.
+  prStatus(pr, t, own = true) {
     const space = spaces().find((s) => s.active)?.id, changes = shared("conductr-source-control.count");
-    const uncommitted = changes?.space === space ? changes.files : 0;
+    const uncommitted = own && changes?.space === space ? changes.files : 0;
     const { failing, pending } = pr.checks;
     if (pr.state === "MERGED") return { text: "Merged", color: MARK.ansi5, icon: "conductr-spaces/pr-merged" };
     if (pr.state === "CLOSED") return { text: "Closed", color: t.muted, icon: "conductr-spaces/pr-closed" };
@@ -341,18 +298,35 @@ export default class Tabs extends View {
     const where = JSON.stringify([machine, cwd, branch]);
     if (where !== this.prWhere) {
       this.prWhere = where;
-      ({ pr: this.pr, compare: this.compare } = this.seen.get(where) ?? { pr: null, compare: null });
-      this.lookup(where, cx);
+      this.compare = null;
+      this.findCompare(where, cx);
     }
-    if (this.pr) {
-      const pr = this.pr, status = this.prStatus(pr, t);
+    // conductr-spaces asks GitHub for the shown space's branch and its stack; until it has answered, nothing shows.
+    // ponytail: a tab on a branch outside that stack gets Create PR even when it has a PR; ask for it there if that comes up.
+    const shown = shared("conductr-spaces.stacks")?.[spaces().find((s) => s.active)?.id];
+    if (!shown) return null;
+    const pr = shown.prs.find((pr) => pr.branch === branch);
+    if (pr) {
+      const status = this.prStatus(pr, t);
       const color = status.color;
+      // A lone PR opens on GitHub. In a stack the pill says where the PR sits (1 is the bottom)
+      // and lists the whole stack, each PR opening on GitHub.
+      const at = shown.prs.length - shown.prs.indexOf(pr);
+      const stack = shown.prs.map((other) => {
+        const look = this.prStatus(other, t, other === pr);
+        const title = other.title?.length > 48 ? `${other.title.slice(0, 47)}…` : other.title ?? "";
+        return [`#${other.number} ${title}`, "exec", { cmd: "open", args: [other.url] },
+          { icon: `mods/${look.icon}.svg`, color: look.color, muted: other !== pr }];
+      });
+      const lone = stack.length === 1;
       const pill = h_flex().id("pr-linked").flex_none().h(24).px(8).gap(6).items_center().rounded(6).border_1().border_color(color + "66")
-        .bg(color + "1f").text_size(12).text_color(color).cursor_pointer().hover((s) => s.bg(color + "33")).tooltip("Open the PR on GitHub")
+        .bg(color + "1f").text_size(12).text_color(color).cursor_pointer().hover((s) => s.bg(color + "33"))
+        .tooltip(lone ? "Open the PR on GitHub" : "Every PR in the stack")
         .on_mouse_down("left", stop)
-        .on_click(() => exec("open", [pr.url]))
-        .child(`#${pr.number}`)
-        .child(svg("mods/conductr-tabs/arrow-up-right.svg").size(12));
+        .on_click(() => lone ? exec("open", [pr.url])
+          : openOverlay({ mod: "conductr-menu", kind: "popup", width: 380, height: stack.length * 31 + 10, props: { tab: "pr", target: { stack } } }))
+        .child(lone ? `#${pr.number}` : `Stack ${at}/${stack.length}`)
+        .child(svg(lone ? "mods/conductr-tabs/arrow-up-right.svg" : "mods/conductr-chrome/chevron-down.svg").size(12));
       const icon = svg(`mods/${status.icon}.svg`).size(14).flex_none();
       const line = h_flex().min_w(0).gap(6).items_center().text_size(13).font_medium().text_color(status.color)
         .child(status.spin ? icon.spin(900) : icon).child(div().min_w(0).truncate().child(status.text));
@@ -410,20 +384,20 @@ export default class Tabs extends View {
       ? Math.max(10, (root.traffic_lights[0] + 64) / settings().zoom - (sidebar?.hidden ? 0 : sidebar?.size?.px ?? 0))
       : 10;
     const panel = find(root, "panel"), body = find(root, "panel-body");
-    const enabled = shared("workspace.panels") ?? ["files", "changes"];
+    // Herdr's welcome picks Files and Source Control; Checks is always there.
+    const enabled = [...(shared("workspace.panels") ?? ["files", "changes"]), "checks"];
     // Two copies: above the main pane and, with props { side: "panel" }, above the side panel.
     // The tab's actions (Create PR or its PR, Review) and the panel toggle sit at the top right:
     // over the panel while it shows, else at the main pane's right edge.
     const onPanel = props()?.side === "panel";
     const panelShown = Boolean(panel && !panel.hidden);
     if (!onPanel) this.syncPanel(space, panel, body, enabled);
-    const firstPanel = ["changes", "files"].find((id) => enabled.includes(id));
+    const firstPanel = ["changes", "files", "checks"].find((id) => enabled.includes(id));
     const openPanel = () => {
       run("layout.select", { stack: "panel-body", child: enabled.includes(body?.active) ? body.active : firstPanel });
       run("layout.show", { id: "panel" });
     };
-    this.showingPr = onPanel || !panelShown;
-    const pr = this.showingPr ? this.prParts(t, stop, cx) : null;
+    const pr = onPanel || !panelShown ? this.prParts(t, stop, cx) : null;
     // Over the main pane (panel closed), the PR sits in a tinted group at the right instead.
     const group = !onPanel && pr?.tint
       ? [h_flex().flex_shrink(1).min_w(0).h(32).pl(4).pr(pr.action ? 4 : 10).gap(8).items_center().rounded(8)
@@ -434,7 +408,7 @@ export default class Tabs extends View {
     const controls = h_flex().flex_none().gap(3).items_center()
       .when(Boolean(firstPanel), el => el.child(div().id("panel-toggle").size(24).flex_none().flex().items_center().justify_center().rounded(6)
         .text_color(panelShown ? t.foreground : t.muted).hover(s => s.bg(t.hover).text_color(t.foreground))
-        .tooltip(panelShown ? "Hide Files and Source Control" : "Show Files and Source Control")
+        .tooltip(panelShown ? "Hide the side panel" : "Show the side panel")
         .on_mouse_down("left", stop).on_click(() => panelShown ? run("layout.hide", { id: "panel" }) : openPanel())
         .child(svg("mods/conductr-chrome/panel-right.svg").size(15))))
       .when(w?.buttons, el => el.child(button("minimize", w.platform === "windows" ? svg("mods/conductr-tabs/win-min.svg").size(16) : "−", () => run("window.minimize")))

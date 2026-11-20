@@ -90,6 +90,12 @@ async function script(kind, repo, checkout, on) {
 const scriptArgs = (text, root, workspace) =>
   ["-c", `export HERDR_ROOT_PATH="\${HERDR_ROOT_PATH:-$1}" HERDR_WORKSPACE_PATH="\${HERDR_WORKSPACE_PATH:-$2}"\n${text}`, "sh", root, workspace];
 
+// The same sh argv run through the person's interactive login shell, which is where version
+// managers (asdf, mise) put their shims on PATH; a setup script gets that from its tab.
+// Shells without sh syntax (fish) keep plain sh.
+const interactive = ([, text, ...rest]) =>
+  ["-c", 'case "$SHELL" in *zsh|*bash) exec "$SHELL" -lic "$@";; esac; exec sh -c "$@"', "sh", text, ...rest];
+
 async function git(cwd, args, on, timeout) {
   const r = await exec("git", args, { cwd, on, ...(timeout === undefined ? {} : { timeout }) });
   return { ok: r.code === 0, out: (r.stdout ?? "").trim(), err: (r.stderr ?? r.stdout ?? "").trim() };
@@ -182,6 +188,7 @@ export default class Worktree extends View {
         if (repo && props().action === "remove") {
           this.dirty = (await git(repo.top, ["--no-optional-locks", "-c", "core.fsmonitor=false", "status", "--porcelain"], this.on)).out !== "";
           this.unpushed = (await submodules(repo.top, this.on)).unpushed;
+          if (props().deleteBranch) this.branch = (await git(repo.top, ["branch", "--show-current"], this.on)).out || null;
         }
         if (repo && this.opening) this.list = await checkouts(repo, this.on);
         this.repo = repo;
@@ -289,14 +296,18 @@ export default class Worktree extends View {
     const archive = !this.archived && await script("archive", this.repo, this.repo.top, this.on);
     if (archive) {
       this.archived = true;
-      const r = await exec("sh", scriptArgs(archive, this.repo.main, this.repo.top), { cwd: this.repo.top, on: this.on, timeout: 600_000 }).catch((error) => ({ code: 1, stderr: String(error) }));
+      const r = await exec("sh", interactive(scriptArgs(archive, this.repo.main, this.repo.top)), { cwd: this.repo.top, on: this.on, timeout: 600_000 }).catch((error) => ({ code: 1, stderr: String(error) }));
       if (r.code !== 0) return `The archive script failed: ${((r.stderr || r.stdout) ?? "").trim().split("\n").slice(-3).join(" ")} Enter again removes it anyway.`;
     }
     // Terminals first: a shell sitting in the folder keeps it busy on Windows.
     run("space.close", { id: s.id, confirmed: true });
     const force = this.dirty || mods.length > 0;
     const r = await git(this.repo.main, ["worktree", "remove", ...(force ? ["--force"] : []), this.repo.top], this.on, 600_000);
-    return r.ok ? "" : r.err || "git worktree remove failed.";
+    if (!r.ok) return r.err || "git worktree remove failed.";
+    if (!props().deleteBranch || !this.branch) return "";
+    const b = await git(this.repo.main, ["branch", "-D", this.branch], this.on);
+    if (!b.ok) notify({ title: `Couldn't delete branch ${this.branch}`, body: b.err, level: "error" });
+    return "";
   }
 
   key(e, cx) {
@@ -385,7 +396,8 @@ export default class Worktree extends View {
     const remove = props()?.action === "remove";
     const s = this.space();
     const r = this.repo;
-    const title = remove ? `Remove worktree ${s?.name ?? ""}?` : `New worktree${r ? ` of ${r.name}` : ""}`;
+    const dropBranch = remove && props()?.deleteBranch;
+    const title = remove ? `Remove worktree ${s?.name ?? ""}${dropBranch ? " and its branch" : ""}?` : `New worktree${r ? ` of ${r.name}` : ""}`;
     const detail =
       r === undefined
         ? "…"
@@ -394,9 +406,18 @@ export default class Worktree extends View {
           : remove
             ? !r.linked
               ? "This is the repository's main checkout, not a worktree."
-              : `Closes the space and deletes ${tilde(r.top, this.userHome)}. The branch stays.`
+              : dropBranch
+                ? `Closes the space, deletes ${tilde(r.top, this.userHome)} and deletes the local branch ${this.branch ?? "(detached: none)"}.`
+                : `Closes the space and deletes ${tilde(r.top, this.userHome)}. The branch stays.`
             : `A new space on a checkout in ${tilde(this.root, this.userHome)}/${r.name}/. A branch that exists is checked out; a new one starts from here.`;
     const blocked = !r || (remove && !r.linked);
+    // Same look as conductr-confirm's buttons; the hint is the key that does the same.
+    const hint = (key) => div().text_size(12).opacity(0.7).child(key);
+    const button = (id, children, bg, fg, border, onClick) =>
+      h_flex().id(id).h(32).px(12).gap(6).items_center().rounded(8).border_1().border_color(border).bg(bg).text_color(fg).text_size(13)
+        .when(!this.busy, (el) => el.cursor_pointer().hover((s) => s.opacity(0.88)).on_click(onClick))
+        .when(this.busy, (el) => el.opacity(0.6))
+        .children(children);
     return v_flex()
       .id("worktree")
       .track_focus(this.handle)
@@ -428,11 +449,11 @@ export default class Worktree extends View {
       .child(
         h_flex()
           .justify_end()
-          .text_size(11)
-          .text_color(t.dim)
-          .gap(6)
-          .when(this.busy, (el) => el.child(div().frames(["⠋", "⠙", "⠹", "⠸", "⠼", "⠴", "⠦", "⠧", "⠇", "⠏"], 90)))
-          .child(this.busy ? "working…" : blocked ? "esc close" : remove ? "↵ remove · esc cancel" : "↵ create · esc cancel"),
+          .gap(8)
+          .child(button("no", [blocked ? "Close" : "Cancel", hint("esc")], t.background, t.foreground, t.input, () => this.close()))
+          .when(!blocked, (el) => el.child(button("yes",
+            [...(this.busy ? [div().frames(["⠋", "⠙", "⠹", "⠸", "⠼", "⠴", "⠦", "⠧", "⠇", "⠏"], 90)] : []), this.busy ? "Working…" : remove ? "Remove" : "Create", hint("↵")],
+            remove ? t.ansi1 : t.solid, remove ? "#ffffff" : t.solid_foreground, remove ? t.ansi1 : t.solid, (_e, cx) => this.go(cx)))),
       );
   }
 }

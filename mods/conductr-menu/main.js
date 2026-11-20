@@ -1,5 +1,5 @@
 // Context menus (Herdr's items). Opened as a popup with
-// props { tab: "pane" | "tab" | "space" | "global", target }.
+// props { tab: "pane" | "tab" | "space" | "global" | …, target }.
 // ↑/↓ move, Enter runs, Esc closes. An item is [label, command, args];
 // a command "worktree" opens the worktree dialog instead, "conductr-settings" the settings dialog.
 
@@ -71,7 +71,7 @@ function hibernate(match) {
   return idle.length ? [["Hibernate", "hibernate", idle, { icon: "mods/conductr-settings/lucide/moon.svg" }]] : [];
 }
 
-function items(p, git, agents, recents) {
+function items(p, git, agents, recents, shift = false) {
   p = p ?? {};
   const tg = p.target ?? {};
   switch (p.tab) {
@@ -152,12 +152,27 @@ function items(p, git, agents, recents) {
         ["Copy path", "copy", { text: tg.path }, { icon: "files", group: true }],
       ];
     case "pr":
+      // From the top bar's stack segment: the stack's PRs, top first, as conductr-tabs made them.
+      if (tg.stack) return tg.stack;
       // From the top bar's Create PR chevron: GitHub's new PR page for the shown branch.
       return [["Create PR manually", "exec", { cmd: "open", args: [tg.compare] }, { icon: "mods/conductr-menu/external.svg" }]];
     case "review":
       // From the top bar's Review chevron: every installed agent. Claude reads `@file` itself.
       return agents.filter((a) => a.installed).map((a) =>
         [a.name, "review", { ...tg.args, argv: a.run, task: a.key === "claude" ? tg.claudeTask : tg.task }, { image: a.icon, tint: a.tint }]);
+    case "thread":
+      // A review thread from the Checks panel. Go to file and Resolve run in conductr-checks, which remembers the thread.
+      return [
+        ["Fix with", "sub", { tab: "fix-with", target: tg }, { icon: "mods/conductr-settings/lucide/wrench.svg" }],
+        ...(tg.path ? [["Go to file", "conductr-checks.go-to-file", {}, { icon: "mods/conductr-settings/lucide/file-code.svg" }]] : []),
+        ...(tg.id && !tg.resolved ? [["Resolve", "conductr-checks.resolve", {}, { icon: "mods/conductr-settings/lucide/circle-check.svg" }]] : []),
+        ["Open on GitHub", "exec", { cmd: "open", args: [tg.url] }, { group: true, icon: "mods/conductr-menu/external.svg" }],
+      ];
+    case "fix-with":
+      // Every installed agent, in a new pane beside the focused one, with the thread as its first message.
+      // It starts in the checkout: beside a comment page (a mod pane) there is no terminal to take a folder from.
+      return agents.filter((a) => a.installed).map((a) =>
+        [a.name, "terminal.open", { argv: [...a.run, tg.task], place: "right", ...(tg.folder ? { folder: tg.folder } : {}) }, { image: a.icon, tint: a.tint }]);
     case "change": {
       // A changed file from the Source Control panel; View and Discard run in conductr-source-control.
       return [
@@ -202,7 +217,10 @@ function items(p, git, agents, recents) {
         ...(path ? [["Copy path", "copy", { text: path }, { icon: "files" }]] : []),
         // A fourth element starts a group ({ group: true }: a line above it) or sets the icon.
         ...(git ? [["New worktree", "worktree", { space: tg.id, action: "new" }, { group: true }], ["Open worktree", "worktree", { space: tg.id, action: "open" }]] : []),
-        ...(git?.kind === "linked" ? [["Remove worktree", "worktree", { space: tg.id, action: "remove" }]] : []),
+        // Shift: also delete the local branch.
+        ...(git?.kind === "linked" ? [shift
+          ? ["Remove worktree and branch", "worktree", { space: tg.id, action: "remove", deleteBranch: true }]
+          : ["Remove worktree", "worktree", { space: tg.id, action: "remove" }]] : []),
         ["New tab", "tab.new", { space: tg.id }, { group: true }],
         ...(path ? [["New chat", "exec", { cmd: "sh", args: [`${appHome()}/mods/conductr-chat/new.sh`, tg.id, path] }]] : []),
         ["Close", "space.close", { id: tg.id }],
@@ -289,10 +307,11 @@ export default class Menu extends View {
     this.sub = null; // the open submenu's item
     this.subAt = -1; // the keyboard's item in it, -1 while the keyboard is in the menu
     this.git = null;
+    this.shift = Boolean(props()?.shift);
     this.handle = cx.focus_handle();
     this.handle.focus();
     const p = props();
-    if (p?.tab === "review") {
+    if (p?.tab === "review" || p?.tab === "thread") {
       // The last list this machine reported, shown at once while knownAgents() checks again.
       const where = p.target.machine ?? "";
       this.agents = shared(AGENTS)?.[where] ?? [];
@@ -381,13 +400,13 @@ export default class Menu extends View {
           .rounded(7)
           .items_center()
           .justify_between()
-          .text_color(it[3]?.disabled ? t.dim : t.foreground)
+          .text_color(it[3]?.disabled ? t.dim : it[3]?.muted ? t.muted : t.foreground)
           .when(i === at && !it[3]?.disabled, (el) => el.bg(t.selected))
           .when(!it[3]?.disabled, (el) => el.hover((s) => s.bg(t.hover))
             .on_hover((hovered, cx) => { if (hovered) { hover(i); cx.notify(); } })
             .on_click((_e, cx) => choose(i, cx)))
           .child(it[3]?.avatar ? avatar(it[3].avatar, t) : it[3]?.image ? (it[3].tint ? svg(it[3].image).size(14).flex_none().text_color(t.foreground) : image(it[3].image).size(14).flex_none()) : svg(menuIcon(it[1], it[3])).size(14).flex_none().text_color(it[3]?.color ?? t.muted))
-          .child(div().flex_1().child(it[0]))
+          .child(div().flex_1().min_w(0).truncate().child(it[0]))
           .child(it[1] === "sub"
             ? svg("mods/workspace-chrome/chevron-right.svg").size(12).flex_none().text_color(t.muted)
             : it[3]?.checked
@@ -397,7 +416,7 @@ export default class Menu extends View {
 
   render(cx) {
     const t = theme();
-    const list = items(props(), this.git, this.agents, this.recents);
+    const list = items(props(), this.git, this.agents, this.recents, this.shift);
     const subList = this.subItems(list);
     const inSub = this.subAt >= 0 && subList.length > 0;
     // With `flyout` the opener drops Herdr's frame (frame: "none") and leaves room on the right,
@@ -406,7 +425,7 @@ export default class Menu extends View {
     const panel = (el) => el.p(PAD).bg(t.popover).text_size(12.8)
       .when(flyout, (el) => el.border_1().border_color(t.border).rounded(10).shadow_md());
     // Add space lists folders: wider than the other menus.
-    const wide = (tab) => (tab === "add-space" ? 300 : tab === "create-repo" ? 240 : null);
+    const wide = (tab) => (tab === "add-space" ? 300 : tab === "create-repo" || tab === "space" ? 240 : null);
     const main = panel(v_flex().when(flyout, (el) => el.w(wide(props()?.tab) ?? MAIN)).when(!flyout, (el) => el.w_full().min_h(0)))
       .when(props()?.tab === "review", (el) => el.child(div().px(8).pt(4).pb(4).text_size(11).text_color(t.dim)
         .child(list.length ? "Review with" : "Checking installed agents…")))
@@ -421,6 +440,11 @@ export default class Menu extends View {
     return root
       .id("menu")
       .track_focus(this.handle)
+      .on_modifiers_changed((e, cx) => {
+        if (e.modifiers.shift === this.shift) return;
+        this.shift = e.modifiers.shift;
+        cx.notify();
+      })
       .on_key_down((e, cx) => {
         const keys = inSub ? subList : list;
         if (!keys.length && e.key !== "escape") return;

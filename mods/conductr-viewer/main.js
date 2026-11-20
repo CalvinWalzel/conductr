@@ -1,14 +1,19 @@
 // A read-only file viewer pane, one per tab. The Files and Source Control panels say what it shows:
-// shared("conductr-viewer")[props().tab] = { file, on, diff? }, so a new click reuses this pane.
+// shared("conductr-viewer")[props().tab] = { file, on, diff?, line? }, so a new click reuses this pane.
+// With line (conductr-checks' Go to file) the plain view selects that line.
 // With diff ({ root, path, head, fresh }) it shows the whole file with its uncommitted changes
 // marked, long unchanged stretches folded (click to open) and syntax colored (highlight.js).
+// As a tab's only pane with props { thread } (conductr-checks opens one per review comment) it is the
+// comment page instead: that thread as a timeline (thread.js), asked from GitHub by its id.
 
 import { View, div, svg } from "gpui-kit";
 import { v_flex, h_flex, Editor, EditorState, Scrollbar, v_virtual_list } from "gpui-base";
-import { props, shared, exec, readTextFile, theme, settings, nextCommand, openOverlay } from "herdr";
+import { props, shared, exec, readTextFile, theme, settings, nextCommand, openOverlay, checking } from "herdr";
 import { tokens, colors, languageOf } from "./highlight.js";
 import { diffRows, fold } from "./diff.js";
 import { column, rowRange, selectedText, selectAll } from "./selection.js";
+import { timeline } from "./comment.js";
+import { threadPage } from "./thread.js";
 
 const LANG = { ts: "js", tsx: "js", mts: "js", cts: "js", jsx: "js", mjs: "js", toml: "yaml", jsonc: "json", svelte: "html", vue: "html" };
 // Reads write nothing under .git, so the Source Control folder watch stays quiet.
@@ -20,6 +25,8 @@ const MAX_LINES = 20000;
 const PLAIN_ROWS = 1500;
 // Where a line's text starts in its row: the 4px bar, 36px gutter, 2px break and 10px padding.
 const TEXT_START = 52;
+// ponytail: a thread's first 50 comments; page them if a thread ever has more.
+const THREAD = "query($id:ID!){node(id:$id){... on PullRequestReviewThread{isResolved isOutdated path line resolvedBy{login} comments(first:50){nodes{author{login} createdAt url body diffHunk}}}}}";
 
 async function diffLines({ file, on, diff: { root, path, head, fresh } }) {
   if (fresh) {
@@ -38,6 +45,7 @@ async function diffLines({ file, on, diff: { root, path, head, fresh } }) {
 export default class Viewer extends View {
   init(_props, cx) {
     this.shown = null;
+    this.openFolds = new Set();
     this.handle = cx.focus_handle();
     // One character of the diff font, measured in render (11px JetBrains Mono until then).
     this.characterWidth = 6.6;
@@ -52,6 +60,35 @@ export default class Viewer extends View {
   }
 
   target() { return shared("conductr-viewer")?.[props()?.tab] ?? null; }
+
+  // The comment page's thread in conductr-spaces' store: "open", "resolved", or null when no shown PR lists it.
+  threadState() {
+    const id = props().thread.id;
+    for (const stack of Object.values(shared("conductr-spaces.stacks") ?? {})) for (const pr of stack?.prs ?? []) {
+      if (pr.tree?.resolved.some((row) => row.id === id)) return "resolved";
+      if (pr.tree?.open.some((reviewer) => reviewer.rows.some((row) => row.id === id))) return "open";
+    }
+    return null;
+  }
+
+  // Asks GitHub for the page's one thread: the store keeps only the start of a thread's first comment,
+  // and a tab restored after a restart has nothing else to load from. What is shown stays if the lookup fails.
+  loadThread(cx) {
+    if (checking()) return;
+    const { id, on } = props().thread;
+    cx.spawn(async (cx) => {
+      const r = await exec("gh", ["api", "graphql", "-f", `query=${THREAD}`, "-f", `id=${id}`], { on, timeout: 20000 }).catch((e) => ({ code: 1, stderr: String(e) }));
+      let node = null;
+      try { node = r.code === 0 ? JSON.parse(r.stdout).data?.node : null; } catch {}
+      if (node?.comments) {
+        this.thread = timeline(node);
+        this.language = languageOf(this.thread.path ?? "");
+        this.threadRows = diffRows(this.thread.hunk).filter((row) => row.kind !== "@");
+        this.threadError = null;
+      } else if (!this.thread) this.threadError = (r.stderr || "GitHub has no such thread").trim();
+      cx.notify();
+    });
+  }
 
   // Text selection by character (selection.js): drag across plain rows, shift-click extends; ⌘C
   // copies, ⌘A selects all, Escape clears. By index into this.rows, so it clears whenever the rows
@@ -132,6 +169,11 @@ export default class Viewer extends View {
           value: text.length > 400000 ? text.slice(0, 400000) + "\n… (file truncated)" : text,
           font_family: settings().font_family, font_size: 12,
           syntax: { keyword: t.ansi5, string: t.ansi2, comment: t.dim, function: t.ansi4, type: t.ansi3, number: t.ansi1, constant: t.ansi6 } });
+        if (target.line) {
+          const lines = text.split("\n"), start = lines.slice(0, target.line - 1).reduce((sum, line) => sum + line.length + 1, 0);
+          this.code.set_selected_range({ start, end: start + (lines[target.line - 1]?.length ?? 0) });
+          this.code.focus();
+        }
       } catch {
         if (key === this.shown) this.error = "Cannot preview this file (binary, too large, or unreadable)";
       } finally { cx.notify(); }
@@ -192,6 +234,13 @@ export default class Viewer extends View {
 
   render(cx) {
     const t = theme();
+    if (props()?.thread) {
+      // No timer: it loads when first shown, when its row in the store goes between open and resolved,
+      // and when the Checks panel asks GitHub again.
+      const key = `${this.threadState()}|${shared("conductr-spaces.refresh")}`;
+      if (key !== this.threadKey) { this.threadKey = key; this.loadThread(cx); }
+      return threadPage(this, t);
+    }
     const target = this.target();
     if (JSON.stringify(target) !== this.shown) this.load(target, cx);
     // The pane header (conductr-pane) shows which file this is.
