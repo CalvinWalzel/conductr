@@ -3,17 +3,14 @@
 // With line (conductr-checks' Go to file) the plain view selects that line.
 // With diff ({ root, path, head, fresh }) it shows the whole file with its uncommitted changes
 // marked, long unchanged stretches folded (click to open) and syntax colored (highlight.js).
-// As a tab's only pane with props { thread } (conductr-checks opens one per review comment) it is the
-// comment page instead: that thread as a timeline (thread.js), asked from GitHub by its id.
 
-import { View, div, svg } from "gpui-kit";
+import { View, div } from "gpui-kit";
 import { v_flex, h_flex, Editor, EditorState, Scrollbar, v_virtual_list } from "gpui-base";
-import { props, shared, exec, readTextFile, theme, settings, nextCommand, openOverlay, checking } from "herdr";
-import { tokens, colors, languageOf } from "./highlight.js";
-import { diffRows, fold } from "./diff.js";
+import { props, shared, exec, readTextFile, theme, settings, nextCommand, openOverlay } from "herdr";
+import { languageOf } from "../shared/highlight.js";
+import { diffRows, fold } from "../shared/diff.js";
+import { diffRow } from "../shared/diff-row.js";
 import { column, rowRange, selectedText, selectAll } from "./selection.js";
-import { timeline } from "./comment.js";
-import { threadPage } from "./thread.js";
 
 const LANG = { ts: "js", tsx: "js", mts: "js", cts: "js", jsx: "js", mjs: "js", toml: "yaml", jsonc: "json", svelte: "html", vue: "html" };
 // Reads write nothing under .git, so the Source Control folder watch stays quiet.
@@ -25,8 +22,6 @@ const MAX_LINES = 20000;
 const PLAIN_ROWS = 1500;
 // Where a line's text starts in its row: the 4px bar, 36px gutter, 2px break and 10px padding.
 const TEXT_START = 52;
-// ponytail: a thread's first 50 comments; page them if a thread ever has more.
-const THREAD = "query($id:ID!){node(id:$id){... on PullRequestReviewThread{isResolved isOutdated path line resolvedBy{login} comments(first:50){nodes{author{login} createdAt url body diffHunk}}}}}";
 
 async function diffLines({ file, on, diff: { root, path, head, fresh } }) {
   if (fresh) {
@@ -45,7 +40,6 @@ async function diffLines({ file, on, diff: { root, path, head, fresh } }) {
 export default class Viewer extends View {
   init(_props, cx) {
     this.shown = null;
-    this.openFolds = new Set();
     this.handle = cx.focus_handle();
     // One character of the diff font, measured in render (11px JetBrains Mono until then).
     this.characterWidth = 6.6;
@@ -60,35 +54,6 @@ export default class Viewer extends View {
   }
 
   target() { return shared("conductr-viewer")?.[props()?.tab] ?? null; }
-
-  // The comment page's thread in conductr-spaces' store: "open", "resolved", or null when no shown PR lists it.
-  threadState() {
-    const id = props().thread.id;
-    for (const stack of Object.values(shared("conductr-spaces.stacks") ?? {})) for (const pr of stack?.prs ?? []) {
-      if (pr.tree?.resolved.some((row) => row.id === id)) return "resolved";
-      if (pr.tree?.open.some((reviewer) => reviewer.rows.some((row) => row.id === id))) return "open";
-    }
-    return null;
-  }
-
-  // Asks GitHub for the page's one thread: the store keeps only the start of a thread's first comment,
-  // and a tab restored after a restart has nothing else to load from. What is shown stays if the lookup fails.
-  loadThread(cx) {
-    if (checking()) return;
-    const { id, on } = props().thread;
-    cx.spawn(async (cx) => {
-      const r = await exec("gh", ["api", "graphql", "-f", `query=${THREAD}`, "-f", `id=${id}`], { on, timeout: 20000 }).catch((e) => ({ code: 1, stderr: String(e) }));
-      let node = null;
-      try { node = r.code === 0 ? JSON.parse(r.stdout).data?.node : null; } catch {}
-      if (node?.comments) {
-        this.thread = timeline(node);
-        this.language = languageOf(this.thread.path ?? "");
-        this.threadRows = diffRows(this.thread.hunk).filter((row) => row.kind !== "@");
-        this.threadError = null;
-      } else if (!this.thread) this.threadError = (r.stderr || "GitHub has no such thread").trim();
-      cx.notify();
-    });
-  }
 
   // Text selection by character (selection.js): drag across plain rows, shift-click extends; ⌘C
   // copies, ⌘A selects all, Escape clears. By index into this.rows, so it clears whenever the rows
@@ -201,46 +166,11 @@ export default class Viewer extends View {
   }
 
   diffRow(row, index, t) {
-    const { kind, number, text } = row;
-    if (kind === "fold") return h_flex().w_full().h(20).flex_none().items_center().bg(t.raised).text_color(t.dim)
-      .cursor_pointer().hover((s) => s.text_color(t.foreground))
-      .child(div().w(42).flex_none().flex().justify_center().child(svg("mods/conductr-chrome/chevron-down.svg").size(12)))
-      .child(div().pl(10).child(`${row.count} unmodified lines`));
-    // Added and removed lines, measured from Conductor's diff: a 4px bar, the line number on a ~11%
-    // tint, a 2px untinted break, then the content on a ~16% tint.
-    const tint = kind === "+" ? t.ansi2 : kind === "-" ? t.ansi1 : null;
-    const shade = (el, alpha) => (tint ? el.bg(tint + alpha) : el);
-    return h_flex().w_full().h(20).flex_none()
-      .child(div().w(4).h_full().flex_none().when(Boolean(tint), (e) => e.bg(tint)))
-      .child(shade(div().w(36).h_full().pr(8).flex_none().flex().items_center().justify_end(), "1c")
-        .text_color(tint ? t.foreground : t.dim).child(number === undefined ? "" : String(number)))
-      .child(div().w(2).h_full().flex_none())
-      .child(shade(div().flex_1().min_w(0).h_full().pl(10).flex().items_center(), "28").child(this.highlighted(row, t, rowRange(this.selection, index, row.text.length))));
-  }
-
-  // A diff line's text as colored tokens (worked out once per row). The selection is a rectangle
-  // painted behind the text, so the text never re-flows while it moves; past the line break it
-  // covers one more character.
-  highlighted(row, t, range) {
-    if (!row.kind) return div().truncate().child(row.text);
-    const palette = colors(t);
-    row.tokens ??= this.language ? tokens(row.text, this.language) : [{ text: row.text, kind: null }];
-    const text = h_flex().whitespace_nowrap().children(row.tokens.map((token) => div().flex_none().text_color(token.kind ? palette[token.kind] : t.foreground).child(token.text)));
-    const width = range ? Math.min(range.end, row.text.length + 1) - range.start : 0;
-    return div().relative().h_full().flex().items_center()
-      .when(width > 0, (line) => line.child(div().absolute().top(0).bottom(0).left(range.start * this.characterWidth).w(width * this.characterWidth).bg(t.selection)))
-      .child(text);
+    return diffRow(row, t, { language: this.language, range: rowRange(this.selection, index, row.text.length), characterWidth: this.characterWidth });
   }
 
   render(cx) {
     const t = theme();
-    if (props()?.thread) {
-      // No timer: it loads when first shown, when its row in the store goes between open and resolved,
-      // and when the Checks panel asks GitHub again.
-      const key = `${this.threadState()}|${shared("conductr-spaces.refresh")}`;
-      if (key !== this.threadKey) { this.threadKey = key; this.loadThread(cx); }
-      return threadPage(this, t);
-    }
     const target = this.target();
     if (JSON.stringify(target) !== this.shown) this.load(target, cx);
     // The pane header (conductr-pane) shows which file this is.

@@ -1,26 +1,19 @@
 // The right panel's Checks tab: the current branch's pull request and the rest of its Graphite stack as a
 // foldable tree. Each PR lists its CI jobs (problems first, matrix shards merged) and its review threads by
-// reviewer. A job's row opens GitHub; a thread's row opens its comment page (a conductr-viewer tab), and its
+// reviewer. A job's row opens GitHub; a thread's row opens its comment page (a conductr-chat tab), and its
 // right-click menu fixes it with an agent, shows its file or resolves it. The data is conductr-spaces' store
 // (conductr-spaces.stacks), which alone asks GitHub; refresh nudges it through conductr-spaces.refresh.
 
 import { View, div, svg } from "gpui-kit";
 import { v_flex, h_flex, Scrollbar } from "gpui-base";
 import { spaces, panes, exec, theme, shared, setShared, run, notify, openOverlay, nextCommand } from "herdr";
+import { fixPrompt } from "../shared/fix-prompt.js";
 
 const lucide = (name) => `mods/conductr-settings/lucide/${name}.svg`;
 const stop = (_e, cx) => cx.stop_propagation();
 
 // The shown space's entry in the store: { branch, prs }, undefined until conductr-spaces has asked.
 const stack = () => shared("conductr-spaces.stacks")?.[spaces().find((s) => s.active)?.id];
-
-// What Fix with sends a new agent about one thread: it gives its opinion and waits for a go before it edits.
-// One line: it is the agent's command line argument.
-const fixPrompt = (pr, thread) => [
-  `Fix this review comment on PR #${pr.number} (branch ${pr.branch}): ${thread.url}`,
-  `It is about ${[thread.path && `${thread.path}${thread.line ? `:${thread.line}` : ""}`, thread.title.replace(/\.$/, "")].filter(Boolean).join(", ")}.`,
-  "Read the full thread with gh first. Then give me your opinion: is the comment valid, and what would you change? Stop there and wait for my answer. Do not edit any file before I tell you to fix it. Do not post or resolve anything on GitHub.",
-].join(" ");
 
 // Files, Source Control and Checks share the right panel; these header tabs switch between them.
 function panelTabs(t, current) {
@@ -71,8 +64,8 @@ export default class Checks extends View {
         folder: shared("conductr-spaces.current")?.git?.top ?? null } } });
   }
 
-  // A thread's comment page: a tab of the shown space with conductr-viewer as its only pane, which stays in
-  // the sidebar until closed. A second click goes to the open one.
+  // A thread's comment page: a tab of the shown space with conductr-chat as its only pane (its thread mode),
+  // which stays in the sidebar until closed. A second click goes to the open one.
   // ponytail: a tab is found by its name, so two threads by one reviewer on the same line share a page;
   // tell them apart by thread id once panes() gives a mod pane's props.
   openThread(pr, thread) {
@@ -81,7 +74,7 @@ export default class Checks extends View {
     const reviewer = thread.name ?? thread.login, name = `${reviewer} · ${thread.where || `#${pr.number}`}`;
     const open = space.tabs.find((tab) => tab.name === name);
     if (open) return run("tab.select", { id: open.id });
-    run("tab.new", { name, space: space.id, mod: "conductr-viewer", props: { thread: { id: thread.id, number: pr.number, login: thread.login, name: reviewer,
+    run("tab.new", { name, space: space.id, mod: "conductr-chat", props: { thread: { id: thread.id, number: pr.number, branch: pr.branch, login: thread.login, name: reviewer,
       severity: thread.severity, title: thread.title, path: thread.path, line: thread.line, url: thread.url, on: space.machine ?? null } } });
   }
 

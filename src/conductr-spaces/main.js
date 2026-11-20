@@ -94,8 +94,6 @@ function paneLabel(p) {
   // A viewer pane is named after the file it shows.
   const viewed = p.mod === "conductr-viewer" ? shared("conductr-viewer")?.[p.tab]?.file : null;
   if (viewed) return viewed.split("/").pop();
-  // With no file it is a comment page (conductr-checks), in a tab that carries its name.
-  if (p.mod === "conductr-viewer") return "Comment";
   if (!p.terminal) return p.title || p.mod;
   if (p.program?.shell) return p.cwd ? base(p.cwd) || "/" : "Shell";
   const summary = summaryOf(p.title);
@@ -979,8 +977,8 @@ export default class Spaces extends View {
     // the row keeps the summary its agent last gave, with a moon.
     // ponytail: summaries of closed terminals stay in localStorage; prune them if the list grows large.
     const terminal = label.lead?.terminal;
-    // A comment page: conductr-viewer alone in its tab, with no file to show.
-    const page = !split && label.lead?.mod === "conductr-viewer" && !shared("conductr-viewer")?.[c.id];
+    // A comment page with no agent at work: its chat pane leads the tab.
+    const page = !split && label.lead?.mod === "conductr-chat";
     const asleep = !split && Boolean(program?.shell) && Boolean(terminals().find((one) => one.address === terminal)?.labels?.["agent.session"]);
     // A starting agent's title is still its terminal's address.
     if (!split && program?.agent && !c.named && ![c.name, terminal, this.summaries[terminal]].includes(label.name)) {

@@ -91,10 +91,12 @@ export default class Pane extends View {
     if (!p) return div();
     // A conductr-viewer pane shows its file: the name, then the folder it's in.
     const viewed = p.mod === "conductr-viewer" ? shared("conductr-viewer")?.[p.tab]?.file : null;
-    // A comment page (a viewer with no file, in the tab conductr-checks named for it) shows that name.
-    const page = p.mod === "conductr-viewer" && !viewed ? spaces().flatMap((s) => s.tabs).find((c) => c.id === p.tab && c.named)?.name : null;
     // A chat pane shows its backend's agent, folder and status.
     const chat = chatTab(p);
+    // A comment page (a chat pane with no backend yet, or with one in a thread's folder) shows the name
+    // conductr-checks gave its tab.
+    const page = p.mod === "conductr-chat" && (!chat || /\/thread-[^/]*$/.test(chat.dir))
+      ? spaces().flatMap((s) => s.tabs).find((c) => c.id === p.tab && c.named)?.name : null;
     const shown = p.mod === "conductr-chat" && chat ? chat.backend : p;
     const name = viewed ? viewed.split("/").pop() : page
       ?? (((shown.program?.agent || shown.program?.shell) && shown.program.name) || (shown === p ? p.title : "") || shown.program?.name || "shell");

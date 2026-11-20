@@ -1,15 +1,18 @@
 // A chat with a headless Claude Code. The backend (run.sh) runs in a terminal pane behind this
 // zoomed pane; they talk through files in props().dir: this pane appends to in.jsonl, Claude
-// appends events to out.jsonl. Props: { dir, cwd }, or { create: true } for the Create screen (create.js).
+// appends events to out.jsonl. Props: { dir, cwd }, or { create: true } for the Create screen (create.js),
+// or { thread } for a comment page: a review thread (thread.js) above the chat that Fix with Claude starts.
 
 import { View, div, svg } from "gpui-kit";
 import { v_flex, h_flex, ScrollHandle, TextView, Popover, HoverCard } from "gpui-base";
-import { exec, run, props, theme, appHome, terminals, panes, focused, openOverlay, shared, setShared } from "herdr";
+import { exec, run, props, theme, appHome, terminals, panes, focused, openOverlay, shared, setShared, notify } from "herdr";
 import { emptyState, fold } from "./events.js";
 import { card, frame } from "./cards.js";
 import { Composer, attachmentChip } from "./composer.js";
 import { sendArgs, blocks, bubble } from "./parts.js";
 import { Create, CLAUDE } from "./create.js";
+import { ThreadPage, timelineItem } from "./thread.js";
+import { fixPrompt } from "../shared/fix-prompt.js";
 
 const SHOWN = 150;
 // The chat is a centered column, like Conductor's: it fills a narrow pane and stops growing at this.
@@ -32,8 +35,12 @@ export default class Chat extends View {
       this.create = new Create(cx);
       return;
     }
-    this.dir = props()?.dir;
+    // A comment page's chat folder is named after its thread, so a restored tab finds its chat again.
+    const thread = props()?.thread;
+    this.page = thread ? new ThreadPage(thread) : null;
+    this.dir = props()?.dir ?? (thread ? `${appHome()}/data/conductr-chat/thread-${String(thread.id).replace(/[^\w-]/g, "")}` : undefined);
     this.cwd = props()?.cwd;
+    this.sessionOpen = localStorage.getItem("session") !== "closed";
     this.state = emptyState();
     this.lines = 0;
     this.answered = new Set();
@@ -44,7 +51,8 @@ export default class Chat extends View {
     this.sent = [];
     this.copied = null;
     this.actions = null;
-    this.pinned = true;
+    // A comment page opens at its top; it follows the chat once Fix with Claude starts one.
+    this.pinned = !this.page;
     this.scroll = ScrollHandle.new();
     this.composer = new Composer(cx, {
       placeholder: "Ask to make changes, @mention files, run /commands",
@@ -64,11 +72,27 @@ export default class Chat extends View {
       { keystroke: "cmd-shift-backspace", action: "chat-cancel", context: "ConductrChatPane" },
     ]);
     if (!this.dir) return;
+    if (!this.page) return this.follow(cx);
+    // A comment page has a chat once Fix with Claude made its folder (start()).
+    cx.spawn(async (cx) => {
+      const cwd = await exec("cat", [`${this.dir}/cwd`]).catch(() => null);
+      if (cwd?.code !== 0) return;
+      this.cwd = cwd.stdout;
+      this.follow(cx);
+      cx.notify();
+    });
+  }
+
+  // Follows the chat in this.dir: tells Claude this pane is here, then reads its events as they come.
+  // `first` runs between the two: the comment page queues its first message and starts the backend there.
+  follow(cx, first) {
+    this.live = true;
     cx.spawn(async (cx) => {
       const sent = await exec("grep", ["-o", '"request_id":"[^"]*"', `${this.dir}/in.jsonl`]);
       for (const match of sent.stdout.matchAll(/"request_id":"([^"]*)"/g)) this.answered.add(match[1]);
       await this.control({ subtype: "initialize" });
       await this.control({ subtype: "get_settings" });
+      await first?.();
       // ponytail: polls; watchFolder does not report files under the app's data folder.
       for (;;) {
         try {
@@ -79,6 +103,55 @@ export default class Chat extends View {
         await cx.sleep(700);
       }
     });
+  }
+
+  // Fix with Claude on a comment page: a chat about its thread. The backend (run.sh) starts in a pane beside
+  // this one, in the checkout, and this pane zooms over it, as in a chat tab.
+  start(cx) {
+    const from = this.page.from, folder = shared("conductr-spaces.current")?.git?.top;
+    const me = panes().find((pane) => pane.mod === "conductr-chat" && pane.tab === focused()?.tab);
+    if (!folder || !me) return notify({ title: "Cannot start Claude", body: "This space has no git checkout.", level: "error" });
+    const mods = `${appHome()}/mods/conductr-chat`, task = fixPrompt(from, from);
+    this.starting = true;
+    cx.notify();
+    cx.spawn(async (cx) => {
+      await exec("sh", ["-c", 'mkdir -p "$1" && : >> "$1/out.jsonl" && printf %s "$2" > "$1/cwd"', "x", this.dir, folder]);
+      this.cwd = folder;
+      this.sent.push({ kind: "user", ...bubble(task) });
+      this.pinned = true;
+      this.follow(cx, async () => {
+        await exec("sh", [`${mods}/send.sh`, this.dir, `t:${task}`]);
+        // The new pane goes beside the focused one.
+        run("pane.focus", { pane: me.pane });
+        run("terminal.open", { argv: ["sh", `${mods}/run.sh`, this.dir], folder, place: "right" });
+        run("pane.zoom", { pane: me.pane });
+      });
+      cx.notify();
+    });
+  }
+
+  // A comment page's last timeline item: the conversation as a fold, or the button that starts it.
+  // The chat runs on this computer only.
+  session(t, rows, status) {
+    if (!this.live) {
+      if (this.page.from.on) return div();
+      return timelineItem(t, t.dim, h_flex().child(h_flex().id("fix-with-claude").h(28).px(10).gap(7).items_center().rounded(6).border_1().border_color(t.border)
+        .bg(t.raised).text_size(12.5).text_color(this.starting ? t.dim : t.foreground)
+        .when(!this.starting, (el) => el.cursor_pointer().hover((s) => s.bg(t.hover)).on_click((_e, cx) => this.start(cx)))
+        .child(svg("mods/conductr-settings/lucide/wrench.svg").size(13).flex_none().text_color(t.muted))
+        .child(this.starting ? "Starting Claude…" : "Fix with Claude")), [], true);
+    }
+    const open = this.sessionOpen;
+    const title = h_flex().id("session-fold").gap(6).items_center().cursor_pointer().hover((s) => s.text_color(t.foreground))
+      .on_click((_e, cx) => {
+        this.sessionOpen = !open;
+        localStorage.setItem("session", open ? "closed" : "open");
+        cx.notify();
+      })
+      .child(svg(`mods/workspace-chrome/${open ? "chevron-down" : "chevron-right"}.svg`).size(12).flex_none())
+      .child("Claude")
+      .when(Boolean(status), (el) => el.child(div().text_color(status === "needs you" ? t.blocked : t.working).child(status)));
+    return timelineItem(t, t.accent, title, open ? [v_flex().gap(12).text_size(13).children(rows)] : [], true);
   }
 
   async pull(cx) {
@@ -410,6 +483,7 @@ export default class Chat extends View {
 
   render(cx) {
     if (this.create) return this.create.render(cx);
+    this.page?.refresh(cx);
     const t = theme();
     const state = this.state;
     const composer = this.composer;
@@ -433,18 +507,21 @@ export default class Chat extends View {
     }
     if (busy && !asks.length) rows.push(h_flex().gap(6).items_center().text_size(12).text_color(t.dim)
       .child(svg("mods/workspace-chrome/spinner.svg").size(12).text_color(t.working).spin(900)).child("Working…"));
-    if (!rows.length) {
+    if (!rows.length && !this.page) {
       const folder = (this.cwd ?? "").split("/").filter(Boolean).pop() ?? "~";
       rows.push(div().text_size(13).text_color(t.muted).child(`New chat in /${folder}.`));
     }
-    rows.push(div().h(1));
-    this.bottom = rows.length - 1;
+    // A comment page: the thread's rows, then the conversation as the last timeline item.
+    const shown = this.page ? [...this.page.view(t), this.session(t, rows, asks.length ? "needs you" : busy ? "working" : "")] : rows;
+    shown.push(div().h(1));
+    this.bottom = shown.length - 1;
+    const chatting = !this.page || (this.live && this.sessionOpen);
 
     const timeline = v_flex().id("timeline").flex_1().min_h(0).overflow_y_scrollbar().track_scroll(this.scroll)
-      .px(24).py(16).gap(12).text_size(13)
+      .px(24).py(16).gap(this.page ? 0 : 12).text_size(13)
       .on_scroll_wheel((event, cx) => { if (event.delta.y > 0 && this.pinned) { this.pinned = false; cx.notify(); } })
       // One wrapper per row, so scroll_to_item still counts rows.
-      .children(rows.map((row) => div().w_full().max_w(COLUMN - 24).mx_auto().child(row)));
+      .children(shown.map((row) => div().w_full().max_w(COLUMN - 24).mx_auto().child(row)));
 
     return v_flex().id("root").size_full().min_h(0).bg(t.background).text_color(t.foreground)
       .key_context("ConductrChatPane").track_focus(this.paneFocus)
@@ -452,10 +529,10 @@ export default class Chat extends View {
       .on_action("chat-cancel", (_e, cx) => { if (this.busy()) this.stop(cx); })
       .on_drop((event, cx) => composer.drop(event.paths ?? [], cx))
       .child(timeline)
-      .when(!this.pinned, (el) => el.child(h_flex().justify_center().pb(4).child(
+      .when(!this.pinned && chatting, (el) => el.child(h_flex().justify_center().pb(4).child(
         div().id("jump").px(10).py(3).rounded(10).bg(t.raised).text_size(11).text_color(t.muted).child("Jump to latest")
           .on_click((_e, cx) => { this.pinned = true; this.scroll.scroll_to_item(this.bottom); cx.notify(); }))))
-      .when(Boolean(composer.menu), (el) => el.child(div().px(12).mb(4).child(composer.menuView(t).w_full().max_w(COLUMN).mx_auto())))
-      .child(div().px(12).pb(12).child(composer.view(t, { hint: "⌘L to focus", error: this.error }).max_w(COLUMN).mx_auto()));
+      .when(chatting && Boolean(composer.menu), (el) => el.child(div().px(12).mb(4).child(composer.menuView(t).w_full().max_w(COLUMN).mx_auto())))
+      .when(chatting, (el) => el.child(div().px(12).pb(12).child(composer.view(t, { hint: "⌘L to focus", error: this.error }).max_w(COLUMN).mx_auto())));
   }
 }

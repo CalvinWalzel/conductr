@@ -1,7 +1,7 @@
 // node comment.check.mjs: a CodeRabbit body loses its HTML and folds its <details>, a hunk's tail keeps its line numbers.
 import assert from "node:assert/strict";
 import { parts, hunkTail, ago, timeline } from "./comment.js";
-import { diffRows } from "./diff.js";
+import { diffRows } from "../shared/diff.js";
 
 const icon = '<picture><source media="(prefers-color-scheme: dark)" srcset="https://x/bot-dark.svg"><img src="https://x/bot.svg" width="16" alt=""></picture>';
 const rabbit = [
