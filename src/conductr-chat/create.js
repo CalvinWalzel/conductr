@@ -9,7 +9,7 @@ import { v_flex, h_flex, Popover } from "gpui-base";
 import { spaces, panes, focused, layout, knownAgents, exec, run, openOverlay, theme, shared, setShared, appHome } from "herdr";
 import { Composer } from "./composer.js";
 import { sendArgs } from "./parts.js";
-import { repoKey } from "./repo-key.js";
+import { repoKey } from "../shared/repo-key.js";
 import { branchBase, freeBranch } from "./branch.js";
 
 export const CLAUDE = "conductr-chat.claude"; // { models, commands } a chat last reported

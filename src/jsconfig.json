@@ -1,0 +1,14 @@
+{
+  "// why": "Herdr writes its types (gpui-kit, gpui-base, herdr) into each mod folder, not here. One mod's copy types every source.",
+  "compilerOptions": {
+    "target": "ES2022",
+    "module": "ES2022",
+    "moduleResolution": "bundler",
+    "lib": ["ES2022"],
+    "checkJs": true,
+    "strict": true,
+    "strictNullChecks": false,
+    "noEmit": true
+  },
+  "include": ["**/*", "../mods/conductr-chat/gpui-kit.d.ts"]
+}

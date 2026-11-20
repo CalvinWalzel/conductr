@@ -1,5 +1,4 @@
-// The [scripts] table's setup and archive in a repo's .conductor/settings.toml. conductr-settings has
-// a copy; scripts.check.mjs keeps the two the same.
+// The [scripts] table's setup and archive in a repo's .conductor/settings.toml.
 // ponytail: single-line strings only, a TOML parser if multi-line scripts show up.
 export function repoScripts(text) {
   const found = {};

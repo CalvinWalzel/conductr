@@ -55,12 +55,25 @@ conductr status
 conductr commit -am "..."
 ```
 
-Herdr reloads a mod as soon as you save a file in it. `herdr-app check mods/<mod>` checks a mod.
+Herdr refuses an import from outside a mod's folder. So the JavaScript sources are in `src/<mod>/`,
+files that several mods use are in `src/shared/`, and [esbuild](https://esbuild.github.io) bundles
+them into each `mods/<mod>/main.js`. The bundles are committed, so an install needs no build.
+
+```sh
+./build.sh           # build the bundles that changed
+./build.sh --watch   # build again whenever a source is saved
+./build.sh --check   # fail if a bundle does not match its sources; run it before a commit
+```
+
+Change the files in `src/`, never a `mods/<mod>/main.js`: the build stops at a bundle that was edited
+by hand. Icons, scripts and `mod.json` stay in `mods/<mod>/`. Herdr reloads a mod as soon as its
+bundle changes. `herdr-app check mods/<mod>` checks a mod, and `node src/<mod>/<name>.check.mjs`
+checks one module.
 
 ## Remove it
 
 ```sh
-cd ~/.config/herdr-app && rm -rf mods/conductr-* layouts/conductr.json install.sh README.md changelog .gitignore
+cd ~/.config/herdr-app && rm -rf mods/conductr-* layouts/conductr.json install.sh build.sh src .build README.md changelog .gitignore
 rm -rf ~/.local/share/conductr.git
 ```
 

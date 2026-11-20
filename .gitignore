@@ -3,6 +3,8 @@
 !/.gitignore
 !/README.md
 !/install.sh
+!/build.sh
+!/src/
 !/changelog/
 !/layouts/
 /layouts/*
@@ -17,3 +19,4 @@ jsconfig.json
 mods/conductr-clone/.avatars/
 mods/conductr-settings/.images/*
 !mods/conductr-settings/.images/.gitkeep
+!/src/jsconfig.json
