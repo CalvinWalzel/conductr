@@ -57,15 +57,6 @@ export function commentSlot(count, t) {
   return count > 0 ? slot(svg(lucide("message-square")).size(12), t.muted, String(count)) : slot();
 }
 
-// On the trunk's row, whose right side is free: has conductr-spaces ask GitHub and Linear again.
-function refreshTool(t) {
-  return div().id("stack-refresh").size(22).flex_none().flex().items_center().justify_center().rounded(6).text_color(t.dim)
-    .cursor_pointer().hover((s) => s.bg(t.hover).text_color(t.foreground)).tooltip("Ask GitHub and Linear again")
-    .on_mouse_down("left", (_e, cx) => cx.stop_propagation())
-    .on_click((_e, cx) => { cx.stop_propagation(); setShared("conductr-spaces.refresh", Date.now()); })
-    .child(svg(lucide("refresh-cw")).size(13));
-}
-
 // A row is named as its worktree is in the sidebar (shared/issue.js): the issue's key and title, else
 // the PR's title, else the branch's own words. The trunk keeps its name. Rows of one issue would read
 // the same, so each of those shows its key and its PR's title.
@@ -91,7 +82,6 @@ function row(view, entry, index, t) {
     .child(h_flex().flex_1().min_w(0).gap(4)
       .child(div().min_w(0).truncate().text_color(entry.gone ? t.dim : head || shown ? t.foreground : t.muted).when(head, (el) => el.font_medium()).child(label))
       .when(Boolean(entry.trunk), (el) => el.child(div().flex_none().text_color(t.dim).child("(trunk)"))))
-    .when(Boolean(entry.trunk), (el) => el.child(refreshTool(t)))
     .when(Boolean(entry.restack), (el) => el.child(div().flex_none().text_size(12).text_color(t.blocked).child("⚠")))
     .when(Boolean(pr), (el) => el.child(div().flex_none().text_size(11).text_color(prColor).child(`#${pr.number}`))
       .child(checkSlot(pr.summary, t)).child(commentSlot(pr.summary.open, t)));
@@ -105,7 +95,19 @@ function stackList(t) {
     .text_color(t.foreground).text_size(13).children(view.entries.map((entry, index) => row(view, entry, index, t)));
 }
 
-// The right panel's body: the stack list's card, then `tab`, the open tab's card.
-export function panelCards(t, tab) {
-  return v_flex().size_full().min_h(0).gap(8).children([stackList(t)].filter(Boolean)).child(tab);
+// An icon button of the strip between the panel's two cards.
+export function tool(t, id, icon, tip, run) {
+  return div().id(id).size(22).flex_none().flex().items_center().justify_center().rounded(6).text_color(t.dim)
+    .cursor_pointer().hover((s) => s.bg(t.hover).text_color(t.foreground)).tooltip(tip).on_click(run).child(svg(lucide(icon)).size(13));
+}
+
+// The right panel's body: the stack list's card, a strip of actions (the open tab's `tools`, then the
+// one that has conductr-spaces ask GitHub and Linear again), and `tab`, the open tab's card.
+export function panelCards(t, tab, tools = []) {
+  const list = stackList(t);
+  if (!list) return v_flex().size_full().min_h(0).child(tab);
+  return v_flex().size_full().min_h(0).gap(4).child(list)
+    .child(h_flex().flex_none().h(22).px(6).gap(2).justify_end().children(tools)
+      .child(tool(t, "panel-refresh", "refresh-cw", "Ask GitHub and Linear again", () => setShared("conductr-spaces.refresh", Date.now()))))
+    .child(tab);
 }

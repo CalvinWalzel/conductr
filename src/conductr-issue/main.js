@@ -7,7 +7,7 @@ import { View, div, svg } from "gpui-kit";
 import { v_flex, h_flex, Scrollbar, InputState, Input, TextView } from "gpui-base";
 import { spaces, exec, theme, shared, openOverlay } from "herdr";
 import { panelTabs } from "../shared/panel-tabs.js";
-import { shownBranch, panelCards } from "../shared/stack-list.js";
+import { shownBranch, panelCards, tool } from "../shared/stack-list.js";
 import { keyOf, issueLinks } from "../shared/issue.js";
 import { DIRECTORY, ERROR } from "../shared/linear.js";
 
@@ -115,6 +115,7 @@ export default class Issue extends View {
       // overflow_y_scrollbar() wraps the list, so its flex sizing never reached the panel's layout.
       .child(div().flex_1().min_h(44).relative()
         .child(v_flex().id("issue-list").absolute().inset_0().overflow_y_scroll().p(6).children([empty, ...(key ? this.issue(key, t) : [])].filter(Boolean)))
-        .child(Scrollbar.vertical("issue-list").absolute().inset_0())));
+        .child(Scrollbar.vertical("issue-list").absolute().inset_0())),
+      linkable ? [tool(t, "issue-link-tool", "link", "Link this branch to a Linear issue", (_e, cx) => { this.input ? (this.input = null) : this.startLink(git, branch); cx.notify(); })] : []);
   }
 }
