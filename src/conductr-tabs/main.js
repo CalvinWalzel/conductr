@@ -256,10 +256,9 @@ export default class Tabs extends View {
   }
 
   // What the PR needs next: a colored line and, when Claude can do it, the action that moves it on.
-  // Uncommitted changes are the tab's own, so only its PR (`own`) shows them.
-  prStatus(pr, t, own = true) {
+  prStatus(pr, t) {
     const space = spaces().find((s) => s.active)?.id, changes = shared("conductr-source-control.count");
-    const uncommitted = own && changes?.space === space ? changes.files : 0;
+    const uncommitted = changes?.space === space ? changes.files : 0;
     const { failing, pending } = pr.checks;
     if (pr.state === "MERGED") return { text: "Merged", color: MARK.ansi5, icon: "conductr-spaces/pr-merged" };
     if (pr.state === "CLOSED") return { text: "Closed", color: t.muted, icon: "conductr-spaces/pr-closed" };
@@ -308,29 +307,10 @@ export default class Tabs extends View {
     const pr = shown.prs.find((pr) => pr.branch === branch);
     if (pr) {
       const status = this.prStatus(pr, t);
-      const color = status.color;
-      // A lone PR opens on GitHub. In a stack the pill says where the PR sits (1 is the bottom)
-      // and lists the whole stack, each PR opening on GitHub.
-      const at = shown.prs.length - shown.prs.indexOf(pr);
-      const stack = shown.prs.map((other) => {
-        const look = this.prStatus(other, t, other === pr);
-        const title = other.title?.length > 48 ? `${other.title.slice(0, 47)}…` : other.title ?? "";
-        return [`#${other.number} ${title}`, "exec", { cmd: "open", args: [other.url] },
-          { icon: `mods/${look.icon}.svg`, color: look.color, muted: other !== pr }];
-      });
-      const lone = stack.length === 1;
-      const pill = h_flex().id("pr-linked").flex_none().h(24).px(8).gap(6).items_center().rounded(6).border_1().border_color(color + "66")
-        .bg(color + "1f").text_size(12).text_color(color).cursor_pointer().hover((s) => s.bg(color + "33"))
-        .tooltip(lone ? "Open the PR on GitHub" : "Every PR in the stack")
-        .on_mouse_down("left", stop)
-        .on_click(() => lone ? exec("open", [pr.url])
-          : openOverlay({ mod: "conductr-menu", kind: "popup", width: 380, height: stack.length * 31 + 10, props: { tab: "pr", target: { stack } } }))
-        .child(lone ? `#${pr.number}` : `Stack ${at}/${stack.length}`)
-        .child(svg(lone ? "mods/conductr-tabs/arrow-up-right.svg" : "mods/conductr-chrome/chevron-down.svg").size(12));
       const icon = svg(`mods/${status.icon}.svg`).size(14).flex_none();
       const line = h_flex().min_w(0).gap(6).items_center().text_size(13).font_medium().text_color(status.color)
         .child(status.spin ? icon.spin(900) : icon).child(div().min_w(0).truncate().child(status.text));
-      return { lead: [pill, line], tint: status.color, action: status.action && this.claudeButton("pr-action", ...status.action, status.color, t, stop) };
+      return { lead: [line], tint: status.color, action: status.action && this.claudeButton("pr-action", ...status.action, status.color, t, stop) };
     }
     const space = spaces().find((s) => s.active)?.id;
     return { lead: [h_flex().id("pr").flex_none().h(24).items_center().rounded(6).border_1().border_color(t.border).text_size(12)

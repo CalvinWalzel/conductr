@@ -161,8 +161,6 @@ function items(p, git, agents, recents, shift = false) {
         ["Copy branch name", "copy", { text: tg.branch }, { group: true, icon: "mods/conductr-menu/copy.svg" }],
       ];
     case "pr":
-      // From the top bar's stack segment: the stack's PRs, top first, as conductr-tabs made them.
-      if (tg.stack) return tg.stack;
       // From the top bar's Create PR chevron: GitHub's new PR page for the shown branch.
       return [["Create PR manually", "exec", { cmd: "open", args: [tg.compare] }, { icon: "mods/conductr-menu/external.svg" }]];
     case "review":

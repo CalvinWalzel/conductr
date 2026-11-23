@@ -58,11 +58,13 @@ export function commentSlot(count, t) {
 }
 
 // A row is named as its worktree is in the sidebar (shared/issue.js): the issue's key and title, else
-// the PR's title, else the branch's own words. The trunk keeps its name.
+// the PR's title, else the branch's own words. The trunk keeps its name. Rows of one issue would read
+// the same, so each of those shows its key and its PR's title.
 function row(view, entry, index, t) {
   const head = entry.name === view.head, shown = entry.name === view.branch, pr = entry.pr;
-  const key = shared("conductr-spaces.current")?.issues?.[entry.name] ?? null;
-  const label = entry.trunk ? entry.name : rowLabel({ key, issueTitle: shared("conductr-spaces.issues")?.[key]?.title, prTitle: pr?.title, branch: entry.name, prefix: shared("conductr-settings.branch-prefix") ?? "" });
+  const issues = shared("conductr-spaces.current")?.issues ?? {}, key = issues[entry.name] ?? null;
+  const alone = !view.entries.some((other) => other !== entry && issues[other.name] === key);
+  const label = entry.trunk ? entry.name : rowLabel({ key, issueTitle: alone ? shared("conductr-spaces.issues")?.[key]?.title : null, prTitle: pr?.title, branch: entry.name, prefix: shared("conductr-settings.branch-prefix") ?? "" });
   const prColor = !pr ? t.dim : pr.state === "MERGED" ? t.ansi5 : pr.state === "CLOSED" || pr.isDraft ? t.dim : t.ansi2;
   const count = view.entries.length;
   return h_flex().id(`stack-${entry.name}`).h(26).flex_none().px(8).gap(8).items_center().rounded(7).cursor_pointer()
