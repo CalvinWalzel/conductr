@@ -5,6 +5,7 @@
 //   conductr-settings.main-branches  string[]
 //   conductr-settings.branch-prefix  string: what new worktree branches start with, e.g. "calvin/"
 //   conductr-settings.hibernate-minutes  number: conductr-chrome stops a Claude Code session unused that long (0: never)
+// The Linear API key goes to the macOS Keychain (shared/linear.js), never to shared state.
 //   conductr-settings.icons          { [repo key]: { kind: "icon" | "emoji" | "image", value } }
 //   conductr-settings.scripts        { [repo key]: { setup?, archive? } }: overrides of the repo's
 //                                  .conductor/settings.toml, run by conductr-worktree ("" runs nothing)
@@ -14,6 +15,7 @@ import { v_flex, h_flex, InputState, Input, TextareaState, Textarea, Editor, Edi
 import { props, closeOverlay, openOverlay, theme, shared, setShared, spaces, panes, exec, run, readTextFile, appHome, settings } from "herdr";
 import { repoKey } from "../shared/repo-key.js";
 import { repoScripts } from "../shared/scripts.js";
+import { DIRECTORY, CHANGED, ERROR, saveLinearKey } from "../shared/linear.js";
 
 const ICONS = "conductr-settings.icons";
 const SCRIPTS = "conductr-settings.scripts";
@@ -74,6 +76,8 @@ export default class Settings extends View {
       const minutes = parseFloat(this.hibernate.value());
       setShared(HIBERNATE, minutes >= 0 ? minutes : null);
     });
+    this.linearField(Boolean(shared(DIRECTORY)));
+    this.linearNote = "";
     this.search = InputState.new({ placeholder: "Search" });
     this.search.on("change", (_e, cx) => cx.notify());
 
@@ -244,12 +248,46 @@ export default class Settings extends View {
       .child(Input.new(state).w_full().text_size(12.5).text_color(t.foreground));
   }
 
+  // The key's field, empty: dots stand for a saved key, which is never read back into it.
+  linearField(saved) {
+    this.linearKey = InputState.new({ placeholder: saved ? "•".repeat(24) : "lin_api_…" });
+    this.linearKey.set_masked(true);
+  }
+
+  // Saves the typed key, or removes the saved one, and has conductr-spaces read it again.
+  saveLinear(cx, remove = false) {
+    const key = remove ? "" : this.linearKey.value().trim();
+    if (!remove && !key) return;
+    cx.spawn(async (cx) => {
+      const saved = await saveLinearKey(key).catch(() => false);
+      this.linearNote = saved ? "" : "The Keychain did not take the key.";
+      if (saved) {
+        this.linearField(!remove);
+        setShared(CHANGED, Date.now());
+      }
+      cx.notify();
+    });
+  }
+
+  linear(t) {
+    const known = shared(DIRECTORY), error = this.linearNote || shared(ERROR);
+    const button = (id, label, action) => div().id(id).h(34).px(12).flex().items_center().rounded(8).border_1().border_color(t.input).bg(t.background).text_size(12.5)
+      .cursor_pointer().hover((s) => s.bg(t.hover)).child(label).on_click(action);
+    return v_flex().gap(8)
+      .child(h_flex().gap(8).child(this.input(this.linearKey, t))
+        .child(button("linear-save", "Save", (_e, cx) => this.saveLinear(cx)))
+        .when(Boolean(known || shared(ERROR)), (el) => el.child(button("linear-remove", "Remove", (_e, cx) => this.saveLinear(cx, true)))))
+      .child(div().w(420).text_size(12).text_color(error ? t.ansi1 : t.muted)
+        .child(error ? `Linear: ${error}` : known ? `Connected to ${known.workspace}. Teams: ${known.teams.join(", ")}.` : "Not connected."));
+  }
+
   general(t) {
     return v_flex()
       .child(this.field("PR prompt", "What Create PR sends to a new Claude tab. A skill like /my-pr-skill works too. Empty: the default.",
         div().w(420).p(8).rounded(8).border_1().border_color(t.input).bg(t.background).child(Textarea.new(this.prPrompt).text_size(12.5).text_color(t.foreground)), t))
       .child(this.field("Branch prefix", "What new worktree branches start with, like yourname/.", this.input(this.prefix, t), t))
       .child(this.field("Main branches", "Branches without a Create PR button, comma separated.", this.input(this.branches, t), t))
+      .child(this.field("Linear", "Names each worktree after its branch's issue and fills the Issue panel. Paste a personal API key from Linear's Settings, Security & access. It is kept in the macOS Keychain.", this.linear(t), t))
       .child(this.field("Hibernate agents after", "Minutes a Claude Code session sits idle in a hidden tab before it stops, to free its memory. It resumes when you open its tab. 0: never.", this.input(this.hibernate, t), t))
       .child(this.field("Setup", "Programs, resume hooks for Claude Code and Codex, and herdr-core's restore_screen.",
         div().id("run-setup").w(150).h(32).flex().items_center().justify_center().rounded(8).border_1().border_color(t.input).bg(t.background).text_size(12.5)

@@ -212,6 +212,13 @@
                           "content": {
                             "mod": "conductr-checks"
                           }
+                        },
+                        {
+                          "id": "issue",
+                          "type": "block",
+                          "content": {
+                            "mod": "conductr-issue"
+                          }
                         }
                       ],
                       "active": "changes"

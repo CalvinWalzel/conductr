@@ -10,7 +10,7 @@ import { spaces, panes, focused, layout, knownAgents, exec, run, openOverlay, th
 import { Composer } from "./composer.js";
 import { sendArgs } from "./parts.js";
 import { repoKey } from "../shared/repo-key.js";
-import { branchBase, freeBranch } from "./branch.js";
+import { branchBase, linearBranch, namedBranch, freeBranch } from "./branch.js";
 
 export const CLAUDE = "conductr-chat.claude"; // { models, commands } a chat last reported
 const STACK = "main-stack";
@@ -51,6 +51,17 @@ async function repoOf(folder, machine) {
   const [top, common] = r.stdout.trim().split("\n");
   const main = common.replace(/\/\.git$/, "");
   return { key: repoKey(machine, common), main, top, machine: machine ?? null, name: main.split("/").pop() };
+}
+
+const NAMER = "You name git branches. Reply with 2 to 4 lowercase English words that name the task, joined by hyphens. Reply with the name only.";
+
+// Haiku's name for the task, through Claude Code without its tools, hooks or MCP servers (about
+// 3 seconds). null when Claude Code is missing, fails or takes more than 8 seconds.
+async function shortName(message) {
+  if (!message.trim()) return null;
+  const answer = await exec("claude", ["-p", "--model", "haiku", "--setting-sources", "project", "--strict-mcp-config", "--tools", "", "--disable-slash-commands",
+    "--no-session-persistence", "--system-prompt", NAMER, `Task: ${message.slice(0, 2000)}`], { cwd: "/tmp", timeout: 8000 }).catch(() => null);
+  return answer?.code === 0 ? answer.stdout : null;
 }
 
 export class Create {
@@ -203,9 +214,12 @@ export class Create {
         run("tab.new", { space: repo.space, name: tab, folder: repo.main, argv, task });
       } else run("space.new", { folder: repo.main, machine: repo.machine ?? "", tab, argv, task });
     } else {
-      // A branch named after the first words of the message; one that exists gets a number.
+      // Linear's branch name for a prompt copied there, else a short name from Haiku, else the
+      // message's first words; one that exists gets a number.
       const words = parts.filter((part) => part.text).map((part) => part.text).join(" ");
-      const branch = await freeBranch(branchBase(words, shared(PREFIX) ?? ""), async (name) =>
+      const prefix = shared(PREFIX) ?? "";
+      const base = linearBranch(words, prefix) ?? namedBranch(await shortName(words), prefix) ?? branchBase(words, prefix);
+      const branch = await freeBranch(base, async (name) =>
         (await exec("git", ["show-ref", "--verify", "--quiet", `refs/heads/${name}`], { cwd: repo.main, on: repo.machine })).code === 0);
       // An invisible window, so nothing shows and nothing waits on a click (conductr-worktree's quiet).
       worktree = openOverlay({ mod: "conductr-worktree", kind: "window", frame: "none", width: 2, height: 2, at: { x: 0, y: 0 }, // up to 1 is a share of the window

@@ -384,8 +384,8 @@ export default class Tabs extends View {
       ? Math.max(10, (root.traffic_lights[0] + 64) / settings().zoom - (sidebar?.hidden ? 0 : sidebar?.size?.px ?? 0))
       : 10;
     const panel = find(root, "panel"), body = find(root, "panel-body");
-    // Herdr's welcome picks Files and Source Control; Checks is always there.
-    const enabled = [...(shared("workspace.panels") ?? ["files", "changes"]), "checks"];
+    // Herdr's welcome picks Files and Source Control; Checks and Issue are always there.
+    const enabled = [...(shared("workspace.panels") ?? ["files", "changes"]), "checks", "issue"];
     // Two copies: above the main pane and, with props { side: "panel" }, above the side panel.
     // The tab's actions (Create PR or its PR, Review) and the panel toggle sit at the top right:
     // over the panel while it shows, else at the main pane's right edge.

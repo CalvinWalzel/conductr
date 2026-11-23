@@ -183,19 +183,22 @@ export class Composer {
     this.setEffort(efforts[(efforts.indexOf(this.effort()) + 1) % efforts.length], cx);
   }
 
-  // The `/` menu while the message is a command name; the `@` menu while the last word starts with @.
+  // The `/` menu while the last word starts with / (a command, or a skill named in a message); the
+  // `@` menu while it starts with @. After other words only names that contain what was typed count,
+  // so a path such as /tmp opens no menu for Enter to pick from.
   typed(cx) {
     const text = this.box.value();
-    const command = text.match(/^\/(\S*)$/);
+    const command = text.match(/(^|\s)\/([^\s/]*)$/);
     const file = text.match(/(^|\s)@(\S*)$/);
     const search = ++this.searches;
     if (command) {
-      const items = rank(this.host.state().commands, command[1], (item) => item.name);
-      const query = command[1];
+      const query = command[2], start = text.length - query.length - 1;
+      const items = rank(this.host.state().commands, query, (item) => item.name)
+        .filter((item) => !start || item.name.toLowerCase().includes(query.toLowerCase()));
       this.menu = items.length ? { items, index: 0, label: (item) => `/${item.name}`,
         about: (item) => (item.description ?? "").split("\n")[0],
         runs: (item) => query && { label: marks(`/${item.name}`, query) },
-        choose: (item, cx) => this.insert(0, `/${item.name} `, cx) } : null;
+        choose: (item, cx) => this.insert(start, `/${item.name} `, cx) } : null;
     } else if (file) {
       // Ranked in node: QuickJS is too slow for a whole repository. The menu keeps its last
       // results until the new ones arrive; results for older text are dropped.

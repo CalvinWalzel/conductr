@@ -215,6 +215,8 @@ function items(p, git, agents, recents, shift = false) {
         // The repo key conductr-spaces uses for a space's repo (see its check()).
         ...(git ? [["Space settings…", "conductr-settings", { repo: repoKey(space?.machine, git.common) }, { icon: "settings" }]] : []),
         ...(path ? [["Copy path", "copy", { text: path }, { icon: "files" }]] : []),
+        // The Issue panel shows the shown space's branch, so only that space offers it.
+        ...(git && space?.active ? [["Link Linear issue…", "link-issue", {}, { icon: "mods/conductr-settings/lucide/link.svg" }]] : []),
         // A fourth element starts a group ({ group: true }: a line above it) or sets the icon.
         ...(git ? [["New worktree", "worktree", { space: tg.id, action: "new" }, { group: true }], ["Open worktree", "worktree", { space: tg.id, action: "open" }]] : []),
         // Shift: also delete the local branch.
@@ -377,6 +379,12 @@ export default class Menu extends View {
     else if (it[1] === "pane-rename") openOverlay({ mod: "conductr-prompt", kind: "dialog", width: 420, height: 210,
       props: { title: "Rename pane", value: it[2].name, hint: "Empty: its own label again.", store: { key: PANE_NAMES, id: it[2].pane } } });
     else if (it[1] === "exec") exec(it[2].cmd, it[2].args);
+    // conductr-issue opens its link field when this time is new.
+    else if (it[1] === "link-issue") {
+      run("layout.select", { stack: "panel-body", child: "issue" });
+      run("layout.show", { id: "panel" });
+      setShared("conductr-issue.link", Date.now());
+    }
     else if (it[1] === "hibernate") { setShared("conductr-chrome.hibernate-picked", it[2]); run("conductr-chrome.hibernate-picked"); }
     // The top bar's Open button then opens the same app.
     else if (it[1] === "open-in") { exec("open", ["-a", it[2].app, it[2].path]); setShared("conductr-tabs.open-app", it[2].key); }

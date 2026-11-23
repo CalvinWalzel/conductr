@@ -9,6 +9,8 @@ import { v_flex, h_flex, ScrollHandle } from "gpui-base";
 import { spaces, machines, panes, terminals, focused, run as herdrRun, openOverlay, exec, hc, theme, shared, setShared, watchFolder, window, layout, pickFolder, readTextFile } from "herdr";
 import { repoKey } from "../shared/repo-key.js";
 import { jobs, checkCounts, reviewers, reviewing, summary, repoOf } from "./prs.js";
+import { issueKey, rowLabel } from "../shared/issue.js";
+import { DIRECTORY, CHANGED, ERROR, linearKey, directory, issues } from "../shared/linear.js";
 
 const PICK_FOLDER = "conductr-menu.pick-folder";
 // Spaces whose worktree conductr-worktree is removing: { [spaceId]: startedAtMs }.
@@ -125,6 +127,13 @@ const REFRESH = "conductr-spaces.refresh";
 const STACK_FIELDS = "number,title,url,state,isDraft,mergeable,reviewDecision,baseRefName,statusCheckRollup";
 // Only the start of each thread's first comment: a title is all that's shown, and CodeRabbit's bodies are long.
 const THREADS = ".data.repository | map_values(.reviewThreads.nodes | map({id, isResolved, isOutdated, path, line} + (.comments.nodes[0] | {login: .author.login, url, body: .body[0:1000]})))";
+// Linear's issues of every row's branch and of the shown stack, for the row names here and conductr-issue:
+// key -> { title, url, description, state, assignee, project, labels } (shared/linear.js). Only this mod asks Linear.
+const ISSUES = "conductr-spaces.issues";
+// Space id -> the issue it was made for: an issue's last source (shared/issue.js). Nothing writes it yet.
+const STORED = "conductr-issue.stored";
+const ISSUES_EVERY = 5 * 60000;
+const BRANCH_PREFIX = "conductr-settings.branch-prefix";
 const mainBranches = () => new Set(shared("conductr-settings.main-branches") ?? ["main", "master", "main-dev"]);
 
 // What a PR needs next, with the same rules and colors as conductr-tabs' PR header (less its
@@ -226,7 +235,10 @@ export default class Spaces extends View {
     // Spaces folded in either view (their tabs hidden, and a main checkout's worktrees in the project
     // view) and split tabs folded (their panes hidden), by id.
     this.foldedSpaces = set("spaces.folded");
-    this.prs = {}; // repo -> branch -> { number, state, isDraft, url }: your PRs, newest per branch
+    this.prs = {}; // repo -> branch -> { number, title, state, isDraft, url }: your PRs, newest per branch
+    this.linear = undefined; // the Linear API key: undefined until read, null without one
+    this.linearAt = 0; // when Linear was last asked
+    this.linearWait = 0; // how long to leave it alone after that: longer after a failure
     this.prAt = 0; // when PRs were last asked for
     this.prRepos = ""; // the repos asked for then
     this.refreshMachines(cx);
@@ -247,18 +259,20 @@ export default class Spaces extends View {
     if (due.size) this.refreshGit(due, cx);
     this.duePrs(now, sp, ps, cx);
     this.dueStack(now, sp, ps, cx);
+    this.dueIssues(now, sp, ps, cx);
     this.syncStatus(sp, ps);
     this.shareCurrent(sp, ps);
     if (sp.some((s) => !this.shown.has(s.id)) || this.orderingDue(now)) cx.notify();
   }
 
   // The shown space for conductr-tabs' header: its avatar's space (a worktree shows its main
-  // checkout's, as in the status view) and its git info, null outside a repo.
+  // checkout's, as in the status view), its git info, null outside a repo, and for conductr-issue
+  // the Linear issue of its branch and of each branch in its stack (`issues`: branch -> key or null).
   shareCurrent(sp, ps) {
     const space = sp.find((s) => s.active);
     const g = space && this.git[where(space, ps)];
     const owner = g?.linked && sp.find((s) => { const o = this.git[where(s, ps)]; return o && !o.linked && o.repo === g.repo; });
-    const current = space ? { space: space.id, name: space.name, avatar: { id: (owner || space).id, name: (owner || space).name }, git: g ?? null } : null;
+    const current = space ? { space: space.id, name: space.name, avatar: { id: (owner || space).id, name: (owner || space).name }, git: g ?? null, issues: g ? this.stackIssues(space, g) : {} } : null;
     const text = JSON.stringify(current);
     if (text === this.shared) return;
     this.shared = text;
@@ -290,7 +304,7 @@ export default class Spaces extends View {
         try {
           // Checks only for open PRs: a rollup per merged PR would make the list far heavier.
           const [r, open] = await Promise.all([
-            exec("gh", ["pr", "list", "--state", "all", "--author", "@me", "--limit", "100", "--json", "number,headRefName,state,isDraft,url"], { cwd, on, timeout: 20000 }),
+            exec("gh", ["pr", "list", "--state", "all", "--author", "@me", "--limit", "100", "--json", "number,title,headRefName,state,isDraft,url"], { cwd, on, timeout: 20000 }),
             exec("gh", ["pr", "list", "--state", "open", "--author", "@me", "--limit", "50", "--json", "number,mergeable,reviewDecision,statusCheckRollup"], { cwd, on, timeout: 20000 }).catch(() => null),
           ]);
           if (r.code !== 0) return;
@@ -302,6 +316,77 @@ export default class Spaces extends View {
         } catch {} // gh missing, logged out or the machine away: keep what it showed.
       }));
       this.prBusy = false;
+      cx.notify();
+    });
+  }
+
+  // A branch's Linear issue, null without one. `g`: its place's git info.
+  issueOf(g, branch, space) {
+    return issueKey({ override: g.links?.[branch], branch, title: this.prs[g.repo]?.[branch]?.title, stored: shared(STORED)?.[space] }, shared(DIRECTORY)?.teams);
+  }
+
+  // The shown space's branch and those of its stack's PRs, each with its issue. A stack PR's own title
+  // counts before one of your PRs on the same branch: a coworker's PR is in the stack only.
+  stackIssues(space, g) {
+    const out = g.branch === "(detached)" ? {} : { [g.branch]: this.issueOf(g, g.branch, space.id) };
+    for (const pr of shared(STACKS)?.[space.id]?.prs ?? []) {
+      out[pr.branch] = issueKey({ override: g.links?.[pr.branch], branch: pr.branch, title: pr.title }, shared(DIRECTORY)?.teams) ?? out[pr.branch] ?? null;
+    }
+    return out;
+  }
+
+  // A worktree's row is named after its branch: the issue's key and title, else its PR's title, else
+  // the branch's own words. A name given by hand stays, and a main checkout keeps its repo's.
+  label(w, g) {
+    if (!g?.linked || w.named || g.branch === "(detached)") return w.name;
+    const key = this.issueOf(g, g.branch, w.id);
+    return rowLabel({ key, issueTitle: shared(ISSUES)?.[key]?.title, prTitle: this.prs[g.repo]?.[g.branch]?.title, branch: g.branch, prefix: shared(BRANCH_PREFIX) ?? "" });
+  }
+
+  // Linear, with the key conductr-settings saved: the workspace's team keys once a day, and the issues of
+  // every row's branch and of the shown stack when that set changes, every ISSUES_EVERY while the
+  // window is in front, and when nudged (the key changed, REFRESH).
+  dueIssues(now, sp, ps, cx) {
+    if (this.linearBusy) return;
+    const changed = shared(CHANGED) ?? 0, refresh = shared(REFRESH) ?? 0, known = shared(DIRECTORY);
+    const nudged = changed !== this.linearChanged || refresh !== this.linearRefresh;
+    const keys = new Set();
+    for (const s of sp) {
+      const g = this.git[where(s, ps)];
+      if (!g) continue;
+      if (s.active) for (const key of Object.values(this.stackIssues(s, g))) keys.add(key);
+      else if (g.branch !== "(detached)") keys.add(this.issueOf(g, g.branch, s.id));
+    }
+    keys.delete(null);
+    const wanted = [...keys].sort(), asked = JSON.stringify(wanted);
+    const old = !known || now - known.at > 24 * 3600_000;
+    const due = this.linear === undefined || (this.linear && (old || asked !== this.linearAsked || (window()?.active && now - this.linearAt > ISSUES_EVERY)));
+    if (!nudged && (!due || now - this.linearAt < this.linearWait)) return;
+    const reread = this.linear === undefined || changed !== this.linearChanged;
+    this.linearChanged = changed;
+    this.linearRefresh = refresh;
+    this.linearAt = now;
+    this.linearBusy = true;
+    const share = (key, value) => { if (JSON.stringify(shared(key) ?? null) !== JSON.stringify(value)) setShared(key, value); };
+    cx.spawn(async (cx) => {
+      try {
+        if (reread) this.linear = await linearKey();
+        if (!this.linear) {
+          share(DIRECTORY, null);
+          share(ISSUES, null);
+        } else {
+          if (old || reread) share(DIRECTORY, await directory(this.linear));
+          // An issue Linear doesn't have is kept as { missing: true }, so conductr-issue can say so.
+          share(ISSUES, { ...Object.fromEntries(wanted.map((key) => [key, { missing: true }])), ...await issues(this.linear, wanted) });
+          this.linearAsked = asked;
+        }
+        this.linearWait = 5000;
+        share(ERROR, null);
+      } catch (error) {
+        this.linearWait = 60000;
+        share(ERROR, String(error?.message ?? error));
+      }
+      this.linearBusy = false;
       cx.notify();
     });
   }
@@ -353,7 +438,7 @@ export default class Spaces extends View {
       ...stack.map((pr) => gh(["pr", "view", String(pr.number), "--json", STACK_FIELDS])),
     ]);
     const byPr = threads?.code === 0 ? JSON.parse(threads.stdout) : null;
-    return stack.map((pr, at) => {
+    const prs = stack.map((pr, at) => {
       const was = shown.find((old) => old.number === pr.number);
       if (views[at]?.code !== 0) return was;
       const data = JSON.parse(views[at].stdout), jobList = jobs(data.statusCheckRollup), busy = reviewing(jobList);
@@ -363,9 +448,12 @@ export default class Spaces extends View {
         reviewDecision: data.reviewDecision, base: data.baseRefName, branch: pr.branch, current: pr.branch === g.branch,
         checks: checkCounts(jobList), jobs: jobList, tree, reviewing: busy, summary: summary(jobList, tree) };
     }).filter(Boolean);
+    // `gt sync` deletes a merged or closed branch; its PR stays at the bottom while the rest of its stack shows.
+    if (!prs.some((pr) => shown.some((old) => old.number === pr.number))) return prs;
+    return [...prs, ...shown.filter((old) => old.state !== "OPEN" && !prs.some((pr) => pr.number === old.number)).map((old) => ({ ...old, current: false }))];
   }
 
-  // The branch's Graphite stack with open PRs, top first, as conductr-source-control lists it: the branches
+  // The branch's Graphite stack with its PRs in any state, top first, as conductr-source-control lists it: the branches
   // above it, itself, then down to trunk. Read from Graphite's files: `gt state` writes under .git.
   async graphiteStack(g, on) {
     const common = JSON.parse(g.repo)[1];
@@ -384,7 +472,7 @@ export default class Spaces extends View {
     const above = (name) => { for (const child of branches.filter((b) => b.parent === name)) { above(child.name); names.push(child.name); } };
     if (parent[g.branch]) above(g.branch);
     for (let name = g.branch, seen = new Set(); name && !seen.has(name); name = parent[name]) { seen.add(name); names.push(name); }
-    return names.filter((name) => prs[name]?.state === "OPEN").map((name) => ({ number: prs[name].prNumber, url: prs[name].url, branch: name }));
+    return names.filter((name) => prs[name]).map((name) => ({ number: prs[name].prNumber, url: prs[name].url, branch: name }));
   }
 
   // A worktree's icon: its PR's state, else a plain branch.
@@ -575,7 +663,10 @@ export default class Spaces extends View {
       );
       const name = repo.endsWith("/.git") ? base(repo.slice(0, -5)) : base(repo).replace(/\.git$/, "");
       const [ahead, behind] = counts.code === 0 ? counts.stdout.trim().split(/\s+/).map(Number) : [0, 0];
-      const info = { name, branch: branch.code === 0 ? branch.stdout.trim().replace(/^refs\/heads\//, "") : "(detached)", ahead, behind, repo: repoKey(on, repo), linked: repo !== `${top}/.git`, top };
+      // Issues linked to branches by hand (conductr-issue): branch -> key. After the pair, so a place never holds three runs.
+      const config = await exec("git", ["config", "--get-regexp", "^branch\\..*\\.issue$"], { cwd, on });
+      const links = Object.fromEntries([...(config.code === 0 ? config.stdout : "").matchAll(/^branch\.(.+)\.issue (.+)$/gm)].map((line) => [line[1], line[2]]));
+      const info = { name, branch: branch.code === 0 ? branch.stdout.trim().replace(/^refs\/heads\//, "") : "(detached)", ahead, behind, repo: repoKey(on, repo), linked: repo !== `${top}/.git`, top, links };
       this.git[key] = info;
       if (!on) this.watch(repo, cx);
     } catch {
@@ -835,7 +926,7 @@ export default class Spaces extends View {
       .child(g ? this.treeIcon(w, g, t) : div().w(21).flex_none())
       // A main checkout's name in italics: rows of worktrees and checkouts look alike here.
       // Herdr's Geist has no italic face (nothing slants it), so the system font's.
-      .child(div().min_w(0).truncate().when(Boolean(g && !g.linked), (el) => el.font_family(".SystemUIFont").italic()).child(w.name))
+      .child(div().min_w(0).truncate().when(Boolean(g && !g.linked), (el) => el.font_family(".SystemUIFont").italic()).child(this.label(w, g)))
       .child(this.foldControl(w, w.tabs?.length ?? 0, this.hovered === id, t))
       .child(div().flex_1());
   }
@@ -902,7 +993,7 @@ export default class Spaces extends View {
           // The 21px tree icon box keeps its middle on the indent guide, names where they were.
           .when(Boolean(tree), el => el.pl(18).child(this.treeIcon(w, g, t)))
           .when(!tree, el => el.child(this.avatar(w, t, g)))
-          .child(div().min_w(0).truncate().text_color(t.muted).child(w.name))
+          .child(div().min_w(0).truncate().text_color(t.muted).child(this.label(w, g)))
           .child(this.foldControl(w, count ?? 0, this.hovered === `space-${w.id}`, t))
           .child(div().flex_1()),
       );
