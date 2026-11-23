@@ -81,6 +81,14 @@ stop() {
   return 1
 }
 
+# The shell runs its prompt hooks before it is in front again. conductr-chrome types into it then.
+settle() {
+  for _ in 1 2 3 4 5 6 7 8 9 10; do
+    hc get "$1" --json | jq -e '.foreground.pid == .pid' >/dev/null && return 0
+    sleep 0.3
+  done
+}
+
 picked=$*
 for terminal in ${picked:-$(hc ls --json | jq -r '.terminals[].address')}; do
   info=$(hc get "$terminal" --json) || continue
@@ -95,5 +103,6 @@ for terminal in ${picked:-$(hc ls --json | jq -r '.terminals[].address')}; do
   can_resume "$session" || continue
   if [ -z "$force" ] && { has_task "$claude" || ! prompt_empty "$terminal"; }; then echo "unsaved $terminal" >&2; continue; fi
   stop "$claude" || continue
+  settle "$terminal"
   echo "$terminal"
 done

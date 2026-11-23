@@ -68,6 +68,39 @@ const quote = (text) => `'${text.replace(/'/g, `'\\''`)}'`;
 const resumed = new Map();
 const RESUMING = 5000;
 
+const keys = (text) => [...text].map((char) => (char === " " ? "space" : char));
+const stopped = (result) => result?.stdout.split("\n").filter(Boolean) ?? [];
+
+// `hc get`, where the terminal's own shell is in front: nothing runs in it now.
+async function bareShell(terminal) {
+  const got = await exec("hc", ["get", terminal, "--json"]).catch(() => null);
+  const info = got?.code === 0 ? JSON.parse(got.stdout) : {};
+  return info.pid && info.foreground?.pid === info.pid ? info : null;
+}
+
+function resumeCommand(info) {
+  const [agent, session] = (info.labels?.["agent.session"] ?? "").split(/:(.*)/);
+  if (!/^[\w-]+$/.test(session ?? "")) return null;
+  return agent === "claude" ? `claude --resume ${session}` : agent === "codex" ? `codex resume ${session}` : null;
+}
+
+// A hibernated session's resume command is typed while its tab is hidden, without enter, so the tab
+// shows no typing when it opens: restore finds the command on the prompt and only presses enter.
+async function prime(terminals) {
+  const shown = focused()?.tab;
+  for (const pane of panes().filter((pane) => terminals.includes(pane.terminal) && pane.tab !== shown)) {
+    const info = await bareShell(pane.terminal);
+    const command = info && resumeCommand(info);
+    if (command) await exec("hc", ["keys", pane.terminal, "ctrl+c", ...keys(command)]).catch(() => null);
+  }
+}
+
+async function primed(terminal, command) {
+  const screen = await exec("hc", ["read", terminal]).catch(() => null);
+  // `hc read` may end with a note of its own, such as "[hc] incomplete: older output may be missing".
+  return screen?.stdout.split("\n").filter((row) => row.trim() && !row.startsWith("[hc]")).pop()?.includes(command) ?? false;
+}
+
 async function coreStart() {
   const r = await exec("ps", ["-axo", "lstart=,comm="]);
   const line = r.stdout.split("\n").find((row) => row.endsWith("/Herdr Core.app/Contents/MacOS/herdr-core"));
@@ -81,24 +114,21 @@ async function restore({ tab, chats = true, only } = {}) {
   for (const pane of panes()) {
     if (!pane.terminal || pane.terminal.includes("/")) continue;
     if (only ? !only.includes(pane.terminal) : !pane.program?.shell) continue;
-    const got = await exec("hc", ["get", pane.terminal, "--json"]).catch(() => null);
-    const info = got?.code === 0 ? JSON.parse(got.stdout) : {};
-    // The terminal's own shell is in front: nothing runs in it now.
-    if (!info.pid || info.foreground?.pid !== info.pid) continue;
-    const [agent, session] = (info.labels?.["agent.session"] ?? "").split(/:(.*)/);
+    const info = await bareShell(pane.terminal);
+    if (!info) continue;
     const chat = info.labels?.["conductr.chat"] ?? info.labels?.["calvin.chat"];
     if (chat) {
       if (chats) await exec("hc", ["send", pane.terminal, `sh ${quote(`${appHome()}/mods/conductr-chat/run.sh`)} ${quote(chat)}`]);
       continue;
     }
-    const command = agent === "claude" ? `claude --resume ${session}` : agent === "codex" ? `codex resume ${session}` : null;
-    if (!command || !/^[\w-]+$/.test(session) || !(tab === undefined || pane.tab === tab)) continue;
+    const command = resumeCommand(info);
+    if (!command || !(tab === undefined || pane.tab === tab)) continue;
     if (Date.now() - (resumed.get(pane.terminal) ?? 0) < RESUMING) continue;
     resumed.set(pane.terminal, Date.now());
     used.set(pane.terminal, Date.now());
     // Typed as keys: `hc send` holds its text for up to a minute after the person's last key there,
     // then pastes it into whatever runs in the terminal by then. ctrl+c clears a half-typed line.
-    await exec("hc", ["keys", pane.terminal, "ctrl+c", ...[...command].map((char) => (char === " " ? "space" : char)), "enter"]);
+    await exec("hc", ["keys", pane.terminal, ...(await primed(pane.terminal, command) ? [] : ["ctrl+c", ...keys(command)]), "enter"]);
   }
 }
 
@@ -127,7 +157,7 @@ async function hibernate(now = false) {
   const idle = panes().filter((pane) => pane.terminal && !pane.terminal.includes("/") && !pane.program?.shell && pane.tab !== shown
     && !BUSY.includes(pane.status) && (now || Date.now() - used.get(pane.terminal) > minutes * 60000))
     .map((pane) => pane.terminal);
-  if (idle.length) await sessions("hibernate", ...idle);
+  if (idle.length) await prime(stopped(await sessions("hibernate", ...idle)));
 }
 
 // Right-click Hibernate (conductr-menu) names its terminals in PICKED. A session that would lose a
@@ -138,6 +168,7 @@ async function hibernatePicked(force) {
   const picked = force ? unsaved : (shared(PICKED) ?? []);
   if (!picked.length) return;
   const result = await sessions("hibernate", ...(force ? ["-f"] : []), ...picked);
+  await prime(stopped(result));
   unsaved = force ? [] : [...(result?.stderr ?? "").matchAll(/^unsaved (.+)$/gm)].map((match) => match[1]);
   if (unsaved.length) openOverlay({ mod: "conductr-confirm", kind: "dialog", width: 540, height: 190, props: { title: "Hibernate and lose the draft?", action: "Hibernate", danger: true,
     detail: `${count(unsaved.length)} ${unsaved.length === 1 ? "has" : "have"} an unsent draft or a running background command. Hibernation loses both.`,
@@ -156,7 +187,7 @@ async function checkClaude() {
 }
 
 async function updateClaude() {
-  const restarted = (await sessions("update"))?.stdout.split("\n").filter(Boolean) ?? [];
+  const restarted = stopped(await sessions("update"));
   await restore({ chats: false, only: restarted });
   await checkClaude();
   const busy = shared(CLAUDE_UPDATE)?.count;
