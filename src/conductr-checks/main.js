@@ -120,15 +120,21 @@ export default class Checks extends View {
       .when(Boolean(url), (el) => el.cursor_pointer().hover((s) => s.bg(t.hover)).on_click(() => exec("open", [url])));
   }
 
-  // The PR row's right side: failed jobs, a turning mark while any run, a check when all passed, open threads.
-  badges(pr, t) {
-    const s = pr.summary, badge = (icon, color, text) => h_flex().flex_none().gap(3).items_center().text_size(11.5).text_color(color).child(icon).children(text ? [text] : []);
-    return [
-      s.failed > 0 && badge(svg(lucide("circle-x")).size(12), t.ansi1, String(s.failed)),
-      s.running + s.pending > 0 && badge(svg(lucide("loader")).size(12).spin(900), t.ansi3),
-      !s.failed && !s.running && !s.pending && s.passed > 0 && badge(svg(lucide("circle-check")).size(12), t.ansi2),
-      s.open > 0 && badge(svg(lucide("message-square")).size(12), t.muted, String(s.open)),
-    ].filter(Boolean);
+  // A fixed-width slot, empty when there is nothing to show, so the columns line up.
+  slot(icon, color, text) {
+    return h_flex().w(30).flex_none().gap(3).items_center().text_size(11.5)
+      .when(Boolean(icon), (el) => el.text_color(color).child(icon)).children(text ? [text] : []);
+  }
+
+  // Checks: failed, else running, else passed.
+  checkSlot(s, t) {
+    return s.failed > 0 ? this.slot(svg(lucide("circle-x")).size(12), t.ansi1, String(s.failed))
+      : s.running + s.pending > 0 ? this.slot(svg(lucide("loader")).size(12).spin(900), t.ansi3)
+      : s.passed > 0 ? this.slot(svg(lucide("circle-check")).size(12), t.ansi2) : this.slot();
+  }
+
+  commentSlot(count, t) {
+    return count > 0 ? this.slot(svg(lucide("message-square")).size(12), t.muted, String(count)) : this.slot();
   }
 
   // A job with one check, or a passed or skipped one, opens its log; a failed or running matrix job folds its shards in that state.
@@ -146,9 +152,8 @@ export default class Checks extends View {
 
   checkRows(pr, t) {
     const s = pr.summary, id = `checks-${pr.number}`;
-    const [text, color] = s.failed ? [`${s.failed} failed`, t.ansi1] : s.running ? [`${s.running} running${s.pending ? `, ${s.pending} pending` : ""}`, t.ansi3] : s.pending ? [`${s.pending} pending`, t.dim]
-      : pr.jobs.length ? ["passed", t.ansi2] : ["no checks", t.dim];
-    const rows = [this.foldRow(id, 1, s.failed > 0, t).child(div().flex_1().font_medium().text_color(t.muted).child("Checks")).child(div().flex_none().text_size(11.5).text_color(color).child(text))];
+    const rows = [this.foldRow(id, 1, s.failed > 0, t).child(div().flex_1().font_medium().text_color(t.muted).child("Checks"))
+      .child(this.checkSlot(s, t)).child(this.slot()).child(div().w(18).flex_none())];
     if (!this.fold(id, s.failed > 0)) return rows;
     const quiet = (job) => job.status === "passed" || job.status === "skipped";
     for (const job of pr.jobs.filter((job) => !quiet(job))) rows.push(...this.jobRows(pr, job, 2, t));
@@ -174,7 +179,8 @@ export default class Checks extends View {
   commentRows(pr, t) {
     const tree = pr.tree, id = `comments-${pr.number}`;
     const rows = [this.foldRow(id, 1, tree.count > 0, t).child(div().flex_1().font_medium().text_color(t.muted).child("Comments"))
-      .child(div().flex_none().text_size(11.5).text_color(tree.count ? t.foreground : t.dim).child(tree.unknown ? "not loaded" : tree.count ? `${tree.count} open` : "none open"))];
+      .when(Boolean(tree.unknown), (el) => el.child(div().flex_none().text_size(11.5).text_color(t.dim).child("not loaded")))
+      .child(this.commentSlot(tree.count, t)).child(div().w(18).flex_none())];
     if (!this.fold(id, tree.count > 0)) return rows;
     for (const reviewer of tree.open) {
       const by = `by-${pr.number}-${reviewer.login}`, busy = pr.reviewing && reviewer.login === "coderabbitai";
@@ -202,7 +208,7 @@ export default class Checks extends View {
     const head = this.foldRow(id, 0, open, t).when(current, (el) => el.font_medium())
       .child(div().flex_none().text_color(color).child(`#${pr.number}`))
       .child(div().flex_1().min_w(0).truncate().text_color(color).child(pr.title ?? ""))
-      .children(this.badges(pr, t))
+      .child(this.checkSlot(pr.summary, t)).child(this.commentSlot(pr.summary.open, t))
       .child(div().id(`open-${pr.number}`).p(3).flex_none().rounded(5).text_color(t.dim).hover((s) => s.bg(t.raised).text_color(t.foreground)).tooltip("Open the PR on GitHub")
         .on_mouse_down("left", stop)
         .on_click((_e, cx) => { cx.stop_propagation(); exec("open", [pr.url]); })
