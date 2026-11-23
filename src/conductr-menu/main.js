@@ -151,6 +151,15 @@ function items(p, git, agents, recents, shift = false) {
         ...(shared("conductr-tabs.open-apps") ?? []).map((app) => [app.name, "open-in", { app: app.path, key: app.key, path: tg.path }, app.icon ? { image: app.icon } : { icon: "monitor" }]),
         ["Copy path", "copy", { text: tg.path }, { icon: "files", group: true }],
       ];
+    case "branch":
+      // A branch from the right panel's stack list (shared/stack-list.js). conductr-spaces does the checkout.
+      return [
+        ...(tg.checkout ? [["Check out", "set-shared", { key: "conductr-spaces.checkout", value: { space: tg.space, branch: tg.branch } }, { icon: "git-branch" }]] : []),
+        ...(tg.pr ? [["Open PR on GitHub", "exec", { cmd: "open", args: [tg.pr] }, { icon: "mods/conductr-menu/external.svg" }]] : []),
+        // The Linear app, and the browser on a computer without it.
+        ...(tg.issue ? [["Open issue in Linear", "exec", { cmd: "sh", args: ["-c", 'open "$0" || open "$1"', tg.issue.app, tg.issue.web] }, { icon: "mods/conductr-menu/external.svg" }]] : []),
+        ["Copy branch name", "copy", { text: tg.branch }, { group: true, icon: "mods/conductr-menu/copy.svg" }],
+      ];
     case "pr":
       // From the top bar's stack segment: the stack's PRs, top first, as conductr-tabs made them.
       if (tg.stack) return tg.stack;
@@ -379,6 +388,8 @@ export default class Menu extends View {
     else if (it[1] === "pane-rename") openOverlay({ mod: "conductr-prompt", kind: "dialog", width: 420, height: 210,
       props: { title: "Rename pane", value: it[2].name, hint: "Empty: its own label again.", store: { key: PANE_NAMES, id: it[2].pane } } });
     else if (it[1] === "exec") exec(it[2].cmd, it[2].args);
+    // A mod waits for it there; the time makes each choice a new one.
+    else if (it[1] === "set-shared") setShared(it[2].key, { ...it[2].value, at: Date.now() });
     // conductr-issue opens its link field when this time is new.
     else if (it[1] === "link-issue") {
       run("layout.select", { stack: "panel-body", child: "issue" });

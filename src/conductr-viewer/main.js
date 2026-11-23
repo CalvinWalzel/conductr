@@ -3,6 +3,7 @@
 // With line (conductr-checks' Go to file) the plain view selects that line.
 // With diff ({ root, path, head, fresh }) it shows the whole file with its uncommitted changes
 // marked, long unchanged stretches folded (click to open) and syntax colored (highlight.js).
+// With diff.range ("parent...branch") the changes are that range's, not the working tree's.
 
 import { View, div } from "gpui-kit";
 import { v_flex, h_flex, Editor, EditorState, Scrollbar, v_virtual_list } from "gpui-base";
@@ -23,7 +24,7 @@ const PLAIN_ROWS = 1500;
 // Where a line's text starts in its row: the 4px bar, 36px gutter, 2px break and 10px padding.
 const TEXT_START = 52;
 
-async function diffLines({ file, on, diff: { root, path, head, fresh } }) {
+async function diffLines({ file, on, diff: { root, path, head, fresh, range } }) {
   if (fresh) {
     const text = await readTextFile(file, { on }).catch(() => null);
     if (text === null) return ["Cannot preview this file (binary, too large, or unreadable)"];
@@ -31,7 +32,7 @@ async function diffLines({ file, on, diff: { root, path, head, fresh } }) {
     const lines = text.slice(0, 400000).replace(/\n$/, "").split("\n");
     return [`@@ -0,0 +1,${lines.length} @@`, ...lines.map((line) => `+${line}`)];
   }
-  const r = await exec("git", [...READ, "diff", ...(head ? ["HEAD"] : []), "--unified=999999", "--no-ext-diff", "--no-textconv", "--no-color", "--", path], { cwd: root, on });
+  const r = await exec("git", [...READ, "diff", ...(range ? [range] : head ? ["HEAD"] : []), "--unified=999999", "--no-ext-diff", "--no-textconv", "--no-color", "--", path], { cwd: root, on });
   if (r.code !== 0) throw new Error(r.stderr);
   const all = r.stdout.replace(/\n$/, "").split("\n"), first = all.findIndex((line) => line.startsWith("@@"));
   return first < 0 ? [r.stdout.includes("Binary files") ? "Binary file changed" : "No changes"] : all.slice(first);

@@ -1,14 +1,16 @@
 import { div, svg } from "gpui-kit";
 import { h_flex } from "gpui-base";
 import { spaces, shared, run } from "herdr";
+import { shownBranch } from "./stack-list.js";
 
-// Files, Source Control, Checks and Issue share the right panel; these header tabs switch between them.
+// Files, Source Control, Checks and Issue share the right panel; these header tabs switch between them,
+// under the stack list (stack-list.js), whose picked branch the last three show.
 export function panelTabs(t, current) {
   const enabled = shared("workspace.panels") ?? ["files", "changes"];
   const space = spaces().find((s) => s.active)?.id;
-  // Source Control publishes its change count, and conductr-spaces the shown PR's jobs and threads.
+  // Source Control publishes its change count, and conductr-spaces the shown branch's PR with its jobs and threads.
   const changes = shared("conductr-source-control.count");
-  const pr = shared("conductr-spaces.stacks")?.[space]?.prs.find((pr) => pr.current)?.summary;
+  const pr = shownBranch().pr?.summary;
   const counts = { changes: changes?.space === space ? changes?.files : 0, checks: pr ? pr.failed + pr.open : 0 };
   const tabs = [["files", "Files", "mods/files/file.svg"], ["changes", "Source Control", "mods/conductr-source-control/changes.svg"], ["checks", "Checks", "mods/conductr-settings/lucide/list-checks.svg"],
     ["issue", "Issue", "mods/conductr-settings/lucide/circle-dot.svg"]]

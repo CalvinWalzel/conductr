@@ -304,7 +304,7 @@ export default class Tabs extends View {
     // conductr-spaces asks GitHub for the shown space's branch and its stack; until it has answered, nothing shows.
     // ponytail: a tab on a branch outside that stack gets Create PR even when it has a PR; ask for it there if that comes up.
     const shown = shared("conductr-spaces.stacks")?.[spaces().find((s) => s.active)?.id];
-    if (!shown) return null;
+    if (!shown?.prs) return null;
     const pr = shown.prs.find((pr) => pr.branch === branch);
     if (pr) {
       const status = this.prStatus(pr, t);

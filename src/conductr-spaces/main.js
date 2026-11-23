@@ -6,10 +6,11 @@
 
 import { View, div, svg, image } from "gpui-kit";
 import { v_flex, h_flex, ScrollHandle } from "gpui-base";
-import { spaces, machines, panes, terminals, focused, run as herdrRun, openOverlay, exec, hc, theme, shared, setShared, watchFolder, window, layout, pickFolder, readTextFile } from "herdr";
+import { spaces, machines, panes, terminals, focused, run as herdrRun, openOverlay, exec, hc, theme, shared, setShared, watchFolder, window, layout, pickFolder, readTextFile, notify } from "herdr";
 import { repoKey } from "../shared/repo-key.js";
 import { jobs, checkCounts, reviewers, reviewing, summary, repoOf } from "./prs.js";
 import { issueKey, rowLabel } from "../shared/issue.js";
+import { stackRows } from "../shared/stack.js";
 import { DIRECTORY, CHANGED, ERROR, linearKey, directory, issues } from "../shared/linear.js";
 
 const PICK_FOLDER = "conductr-menu.pick-folder";
@@ -116,14 +117,19 @@ const indentOf = (level) => 8 + level * INDENT;
 const UNREAD = "conductr-spaces.unread";
 const PR_EVERY = 60000;
 
-// The store of the shown spaces' pull requests, for conductr-tabs' header and conductr-checks (and its panel tab's
-// count): space id -> { branch, prs }, the branch's PR and those of its Graphite stack, top first. Each PR:
+// The store of the shown spaces' stacks, for the right panel's stack list and tabs (shared/stack-list.js) and
+// conductr-tabs' header: space id -> { branch, title, rows, prs }. `rows` is the checked-out branch's stack, top
+// first (shared/stack.js), read from git and Graphite's files alone; `prs` is absent until GitHub has answered,
+// then the branch's PR and those of its stack, top first. Each PR:
 // { number, title, url, state, isDraft, mergeable, reviewDecision, base, branch, current, checks: { failing, pending },
 // jobs, tree, reviewing, summary } (prs.js makes the last four; tree.unknown: its threads couldn't be asked for). Only this mod asks GitHub; a space keeps
 // what it last showed until it is shown again.
 const STACKS = "conductr-spaces.stacks";
-// Set to the time by a reader (conductr-checks' refresh) to have the shown space asked again now.
+// Set to the time by a reader (the stack list's refresh) to have the shown space asked again now.
 const REFRESH = "conductr-spaces.refresh";
+// Set by a reader (the stack list's double-click, conductr-menu's Check out) to have a branch of a space's
+// stack checked out: { space, branch, at, confirmed }.
+const CHECKOUT = "conductr-spaces.checkout";
 const STACK_FIELDS = "number,title,url,state,isDraft,mergeable,reviewDecision,baseRefName,statusCheckRollup";
 // Only the start of each thread's first comment: a title is all that's shown, and CodeRabbit's bodies are long.
 const THREADS = ".data.repository | map_values(.reviewThreads.nodes | map({id, isResolved, isOutdated, path, line} + (.comments.nodes[0] | {login: .author.login, url, body: .body[0:1000]})))";
@@ -241,6 +247,7 @@ export default class Spaces extends View {
     this.linearWait = 0; // how long to leave it alone after that: longer after a failure
     this.prAt = 0; // when PRs were last asked for
     this.prRepos = ""; // the repos asked for then
+    this.checkoutAt = shared(CHECKOUT)?.at; // the last checkout asked for: one from before this start is not run again
     this.refreshMachines(cx);
     cx.timer.every(15000, cx => this.refreshMachines(cx));
     // Refresh only when the refs could have changed (see `due`). Behind other windows, every 2 s.
@@ -258,7 +265,9 @@ export default class Spaces extends View {
     const due = this.due(now, sp, ps);
     if (due.size) this.refreshGit(due, cx);
     this.duePrs(now, sp, ps, cx);
+    this.dueRows(sp, ps, cx);
     this.dueStack(now, sp, ps, cx);
+    this.dueCheckout(sp, ps, cx);
     this.dueIssues(now, sp, ps, cx);
     this.syncStatus(sp, ps);
     this.shareCurrent(sp, ps);
@@ -325,11 +334,13 @@ export default class Spaces extends View {
     return issueKey({ override: g.links?.[branch], branch, title: this.prs[g.repo]?.[branch]?.title, stored: shared(STORED)?.[space] }, shared(DIRECTORY)?.teams);
   }
 
-  // The shown space's branch and those of its stack's PRs, each with its issue. A stack PR's own title
+  // The shown space's branch and those of its stack, each with its issue. A stack PR's own title
   // counts before one of your PRs on the same branch: a coworker's PR is in the stack only.
   stackIssues(space, g) {
     const out = g.branch === "(detached)" ? {} : { [g.branch]: this.issueOf(g, g.branch, space.id) };
-    for (const pr of shared(STACKS)?.[space.id]?.prs ?? []) {
+    const stack = shared(STACKS)?.[space.id];
+    for (const row of stack?.rows ?? []) if (!row.trunk) out[row.name] ??= issueKey({ override: g.links?.[row.name], branch: row.name }, shared(DIRECTORY)?.teams);
+    for (const pr of stack?.prs ?? []) {
       out[pr.branch] = issueKey({ override: g.links?.[pr.branch], branch: pr.branch, title: pr.title }, shared(DIRECTORY)?.teams) ?? out[pr.branch] ?? null;
     }
     return out;
@@ -394,7 +405,7 @@ export default class Spaces extends View {
   // The shown space's pull requests in full (STACKS): asked every 20 seconds while checks run or CodeRabbit
   // reviews, else every PR_EVERY, and sooner when nudged: the window is back, another space or branch, REFRESH.
   dueStack(now, sp, ps, cx) {
-    const space = sp.find((s) => s.active), g = space && this.git[where(space, ps)];
+    const space = sp.find((s) => s.active), place = space && where(space, ps), g = place && this.git[place];
     if (!g || this.stackBusy) return;
     const key = JSON.stringify([space.id, g.repo, g.branch, shared(REFRESH) ?? 0]);
     const every = this.stackNudged ? 5000 : this.stackLive ? 20000 : PR_EVERY;
@@ -405,13 +416,71 @@ export default class Spaces extends View {
     this.stackBusy = true;
     cx.spawn(async () => {
       try {
-        const all = shared(STACKS) ?? {}, known = new Set(spaces().map((s) => s.id));
-        const prs = await this.loadStack(g, space.machine ?? null, all[space.id]?.prs ?? []);
+        const prs = await this.loadStack(g, space.machine ?? null, shared(STACKS)?.[space.id]?.prs ?? []);
         this.stackLive = prs.some((pr) => pr.summary.running || pr.summary.pending || pr.reviewing);
-        const next = Object.fromEntries(Object.entries({ ...all, [space.id]: { branch: g.branch, prs } }).filter(([id]) => known.has(id)));
-        if (JSON.stringify(next) !== JSON.stringify(all)) setShared(STACKS, next);
+        // A checkout while GitHub answered: these PRs are the other branch's.
+        if (this.git[place]?.branch === g.branch) this.shareStack(space.id, { branch: g.branch, prs });
       } catch {} // gh missing or logged out, the machine away: keep what it showed.
       this.stackBusy = false;
+    });
+  }
+
+  // The shown space's stack rows (STACKS' title and rows), read again whenever its place's git was looked at
+  // or a reader nudges: a commit, a checkout or a restack moves them, and none of them needs GitHub.
+  dueRows(sp, ps, cx) {
+    const space = sp.find((s) => s.active), place = space && where(space, ps), g = place && this.git[place];
+    if (!g || this.rowsBusy) return;
+    const key = JSON.stringify([space.id, g.repo, g.branch, this.checked[place], shared(REFRESH) ?? 0]);
+    if (key === this.rowsKey) return;
+    this.rowsKey = key;
+    this.rowsBusy = true;
+    cx.spawn(async () => {
+      try {
+        const { title, rows } = await this.readStack(g, space.machine ?? null);
+        // Another branch's PRs go: until GitHub answers for this one, nobody knows its PRs.
+        const other = (shared(STACKS)?.[space.id]?.branch ?? g.branch) !== g.branch;
+        this.shareStack(space.id, { branch: g.branch, title, rows, ...(other ? { prs: undefined } : {}) });
+      } catch {}
+      this.rowsBusy = false;
+    });
+  }
+
+  // Merges into a space's entry of STACKS as it is at the write: its rows and its PRs come from two tasks.
+  shareStack(id, part) {
+    const all = shared(STACKS) ?? {}, known = new Set(spaces().map((s) => s.id));
+    const next = Object.fromEntries(Object.entries({ ...all, [id]: { ...all[id], ...part } }).filter(([space]) => known.has(space)));
+    if (JSON.stringify(next) !== JSON.stringify(all)) setShared(STACKS, next);
+  }
+
+  // Checks out a branch of a space's stack (CHECKOUT): `gt checkout` in a Graphite stack, else `git switch`.
+  // A branch that another space has checked out (a worktree) is gone to instead. It asks first while an
+  // agent works there or the checkout has uncommitted changes: the files change under both.
+  dueCheckout(sp, ps, cx) {
+    const ask = shared(CHECKOUT);
+    if (!ask || ask.at === this.checkoutAt) return;
+    this.checkoutAt = ask.at;
+    const space = sp.find((s) => s.id === ask.space), place = space && where(space, ps), g = place && this.git[place];
+    if (!g || g.branch === ask.branch || Date.now() - ask.at > 5000) return;
+    const other = sp.find((s) => { const there = this.git[where(s, ps)]; return there && there.repo === g.repo && there.branch === ask.branch; });
+    if (other) return run("space.select", { id: other.id });
+    const on = space.machine ?? null, tabs = new Set((space.tabs ?? []).map((tab) => tab.id));
+    const working = ps.some((p) => tabs.has(p.tab) && p.status === "working");
+    const graphite = shared(STACKS)?.[space.id]?.title === "Graphite";
+    cx.spawn(async (cx) => {
+      try {
+        if (!ask.confirmed) {
+          const status = await exec("git", ["--no-optional-locks", "status", "--porcelain"], { cwd: g.top, on });
+          const changes = status.stdout.split("\n").filter(Boolean).length;
+          if (working || changes) {
+            const why = [working && "An agent works in this checkout.", changes && `It has ${changes} uncommitted ${changes === 1 ? "change" : "changes"}.`].filter(Boolean).join(" ");
+            return openOverlay({ mod: "conductr-confirm", kind: "dialog", width: 540, height: 190, props: { title: "Check out this branch?", action: "Check out",
+              detail: `${why} A checkout of **\`${ask.branch}\`** changes the files in this folder.`, shared: { key: CHECKOUT, value: { ...ask, confirmed: true } } } });
+          }
+        }
+        const done = await exec(graphite ? "gt" : "git", [graphite ? "checkout" : "switch", ask.branch], { cwd: g.top, on, timeout: 60000 });
+        if (done.code !== 0) notify({ title: "Checkout failed", body: (done.stderr || done.stdout).trim().slice(-400), level: "error" });
+        this.refreshGit([place], cx);
+      } catch (error) { notify({ title: "Checkout failed", body: String(error), level: "error" }); }
     });
   }
 
@@ -420,7 +489,8 @@ export default class Spaces extends View {
   async loadStack(g, on, shown) {
     if (g.branch === "(detached)" || mainBranches().has(g.branch)) return [];
     const gh = (args) => exec("gh", args, { cwd: g.top, on, timeout: 20000 }).catch(() => null);
-    const stack = await this.graphiteStack(g, on);
+    const { rows, known } = await this.readStack(g, on);
+    const stack = rows.filter((row) => known[row.name]).map((row) => ({ number: known[row.name].prNumber, url: known[row.name].url, branch: row.name }));
     // A branch Graphite doesn't track (or hasn't submitted) can still have a PR.
     if (!stack.some((pr) => pr.branch === g.branch)) {
       const own = await gh(["pr", "view", g.branch, "--json", "number,url"]);
@@ -453,26 +523,29 @@ export default class Spaces extends View {
     return [...prs, ...shown.filter((old) => old.state !== "OPEN" && !prs.some((pr) => pr.number === old.number)).map((old) => ({ ...old, current: false }))];
   }
 
-  // The branch's Graphite stack with its PRs in any state, top first, as conductr-source-control lists it: the branches
-  // above it, itself, then down to trunk. Read from Graphite's files: `gt state` writes under .git.
-  async graphiteStack(g, on) {
+  // A branch's stack (shared/stack.js) and the PRs Graphite knows of, by branch (`known`), in any state.
+  // Read from Graphite's files: `gt state` writes under .git, which the repo's watch would see.
+  async readStack(g, on) {
+    if (g.branch === "(detached)") return { title: "Git", rows: [], known: {} };
     const common = JSON.parse(g.repo)[1];
-    const [db, refs, info] = await Promise.all([
+    const git = (args) => exec("git", ["--no-optional-locks", ...args], { cwd: g.top, on }).catch(() => null);
+    const [db, refs, info, config, origin] = await Promise.all([
       exec("sqlite3", ["-readonly", "-json", `file:${encodeURI(common)}/.graphite_metadata.db?immutable=1`,
-        "select branch_name name, parent_branch_name parent from branch_metadata"], { on }).catch(() => null),
-      exec("git", ["--no-optional-locks", "for-each-ref", "--format=%(refname:short)", "refs/heads"], { cwd: g.top, on }).catch(() => null),
+        "select branch_name name, parent_branch_name parent, parent_branch_revision base from branch_metadata"], { on }).catch(() => null),
+      git(["for-each-ref", "--format=%(refname:short)%00%(objectname)", "refs/heads"]),
       readTextFile(`${common}/.graphite_pr_info`, { on }).catch(() => null),
+      readTextFile(`${common}/.graphite_repo_config`, { on }).catch(() => null),
+      git(["symbolic-ref", "--short", "-q", "refs/remotes/origin/HEAD"]),
     ]);
-    const local = new Set((refs?.stdout ?? "").split("\n"));
-    const branches = db?.code === 0 && db.stdout.trim() ? JSON.parse(db.stdout).filter((b) => local.has(b.name)) : [];
-    const parent = Object.fromEntries(branches.map((b) => [b.name, b.parent]));
-    const prs = {};
-    try { for (const pr of JSON.parse(info).prInfos ?? []) prs[pr.headRefName] = pr; } catch {}
-    const names = [];
-    const above = (name) => { for (const child of branches.filter((b) => b.parent === name)) { above(child.name); names.push(child.name); } };
-    if (parent[g.branch]) above(g.branch);
-    for (let name = g.branch, seen = new Set(); name && !seen.has(name); name = parent[name]) { seen.add(name); names.push(name); }
-    return names.filter((name) => prs[name]).map((name) => ({ number: prs[name].prNumber, url: prs[name].url, branch: name }));
+    const shas = Object.fromEntries((refs?.stdout ?? "").split("\n").filter(Boolean).map((line) => line.split("\0")));
+    const branches = db?.code === 0 && db.stdout.trim() ? JSON.parse(db.stdout).filter((branch) => shas[branch.name]) : [];
+    // The trunk: a main branch that is checked out, else Graphite's, else origin's default, else "main".
+    let trunk = mainBranches().has(g.branch) ? g.branch : null;
+    if (!trunk) try { trunk = JSON.parse(config).trunk; } catch {}
+    trunk ||= origin?.code === 0 && origin.stdout.trim() ? origin.stdout.trim().replace(/^origin\//, "") : "main";
+    const known = {};
+    try { for (const pr of JSON.parse(info).prInfos ?? []) known[pr.headRefName] = pr; } catch {}
+    return { ...stackRows({ current: g.branch, branches, shas, trunk }), known };
   }
 
   // A worktree's icon: its PR's state, else a plain branch.

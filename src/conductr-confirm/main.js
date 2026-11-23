@@ -1,10 +1,11 @@
 // Asks before something destructive, e.g. "Discard file changes?". Opened as a dialog with props
 // { title, detail, action?, danger?, command: { name, args } }. detail is markdown, so a path can be `code`.
-// ⌘↵ confirms (runs the command), Esc cancels.
+// ⌘↵ confirms (runs the command), Esc cancels. With shared: { key, value } in place of command, it sets
+// that shared state with the time as `at`, for a mod that waits for the answer there.
 
 import { View, div, svg } from "gpui-kit";
 import { v_flex, h_flex, TextView } from "gpui-base";
-import { run, props, closeOverlay, theme } from "herdr";
+import { run, props, closeOverlay, theme, setShared } from "herdr";
 
 export default class Confirm extends View {
   init(_props, cx) {
@@ -15,7 +16,8 @@ export default class Confirm extends View {
   yes() {
     const p = props();
     closeOverlay(p.overlay);
-    run(p.command.name, p.command.args ?? {});
+    if (p.shared) setShared(p.shared.key, { ...p.shared.value, at: Date.now() });
+    else run(p.command.name, p.command.args ?? {});
   }
 
   render(cx) {

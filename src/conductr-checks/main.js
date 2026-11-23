@@ -1,21 +1,17 @@
-// The right panel's Checks tab: the current branch's pull request and the rest of its Graphite stack as a
-// foldable tree. Each PR lists its CI jobs (problems first, matrix shards merged) and its review threads by
-// reviewer. A job's row opens GitHub; a thread's row opens its comment page (a conductr-chat tab), and its
+// The right panel's Checks tab: the pull request of the branch picked in the stack list above the tabs
+// (shared/stack-list.js), as a foldable tree: its CI jobs (problems first, matrix shards merged) and its
+// review threads by reviewer. A job's row opens GitHub; a thread's row opens its comment page (a conductr-chat tab), and its
 // right-click menu fixes it with an agent, shows its file or resolves it. The data is conductr-spaces' store
-// (conductr-spaces.stacks), which alone asks GitHub; refresh nudges it through conductr-spaces.refresh.
+// (conductr-spaces.stacks), which alone asks GitHub.
 
 import { View, div, svg } from "gpui-kit";
 import { v_flex, h_flex, Scrollbar } from "gpui-base";
 import { spaces, panes, exec, theme, shared, setShared, run, notify, openOverlay, nextCommand } from "herdr";
 import { fixPrompt } from "../shared/fix-prompt.js";
 import { panelTabs } from "../shared/panel-tabs.js";
+import { shownBranch, stackList, checkSlot, commentSlot } from "../shared/stack-list.js";
 
 const lucide = (name) => `mods/conductr-settings/lucide/${name}.svg`;
-const stop = (_e, cx) => cx.stop_propagation();
-
-// The shown space's entry in the store: { branch, prs }, undefined until conductr-spaces has asked.
-const stack = () => shared("conductr-spaces.stacks")?.[spaces().find((s) => s.active)?.id];
-
 
 const MARK = { failed: ["circle-x", "ansi1"], running: ["loader", "ansi3"], pending: ["clock", "dim"], passed: ["circle-check", "ansi2"], skipped: ["circle-dashed", "dim"] };
 
@@ -102,23 +98,6 @@ export default class Checks extends View {
       .when(Boolean(url), (el) => el.cursor_pointer().hover((s) => s.bg(t.hover)).on_click(() => exec("open", [url])));
   }
 
-  // A fixed-width slot, empty when there is nothing to show, so the columns line up.
-  slot(icon, color, text) {
-    return h_flex().w(30).flex_none().gap(3).items_center().text_size(11.5)
-      .when(Boolean(icon), (el) => el.text_color(color).child(icon)).children(text ? [text] : []);
-  }
-
-  // Checks: failed, else running, else passed.
-  checkSlot(s, t) {
-    return s.failed > 0 ? this.slot(svg(lucide("circle-x")).size(12), t.ansi1, String(s.failed))
-      : s.running + s.pending > 0 ? this.slot(svg(lucide("loader")).size(12).spin(900), t.ansi3)
-      : s.passed > 0 ? this.slot(svg(lucide("circle-check")).size(12), t.ansi2) : this.slot();
-  }
-
-  commentSlot(count, t) {
-    return count > 0 ? this.slot(svg(lucide("message-square")).size(12), t.muted, String(count)) : this.slot();
-  }
-
   // A job with one check, or a passed or skipped one, opens its log; a failed or running matrix job folds its shards in that state.
   jobRows(pr, job, depth, t) {
     const id = `job-${pr.number}-${job.key}`, label = div().flex_1().min_w(0).truncate().child(job.name);
@@ -134,15 +113,14 @@ export default class Checks extends View {
 
   checkRows(pr, t) {
     const s = pr.summary, id = `checks-${pr.number}`;
-    const rows = [this.foldRow(id, 1, s.failed > 0, t).child(div().flex_1().font_medium().text_color(t.muted).child("Checks"))
-      .child(this.checkSlot(s, t)).child(this.slot()).child(div().w(18).flex_none())];
+    const rows = [this.foldRow(id, 0, s.failed > 0, t).child(div().flex_1().font_medium().text_color(t.muted).child("Checks")).child(checkSlot(s, t))];
     if (!this.fold(id, s.failed > 0)) return rows;
     const quiet = (job) => job.status === "passed" || job.status === "skipped";
-    for (const job of pr.jobs.filter((job) => !quiet(job))) rows.push(...this.jobRows(pr, job, 2, t));
+    for (const job of pr.jobs.filter((job) => !quiet(job))) rows.push(...this.jobRows(pr, job, 1, t));
     if (s.passed + s.skipped > 0) {
       const rest = `rest-${pr.number}`, parts = [s.passed && `${s.passed} passed`, s.skipped && `${s.skipped} skipped`].filter(Boolean).join(", ");
-      rows.push(this.foldRow(rest, 2, false, t).child(div().flex_1().text_color(t.dim).child(parts)));
-      if (this.fold(rest, false)) for (const job of pr.jobs.filter(quiet)) rows.push(...this.jobRows(pr, job, 3, t));
+      rows.push(this.foldRow(rest, 1, false, t).child(div().flex_1().text_color(t.dim).child(parts)));
+      if (this.fold(rest, false)) for (const job of pr.jobs.filter(quiet)) rows.push(...this.jobRows(pr, job, 2, t));
     }
     return rows;
   }
@@ -160,22 +138,22 @@ export default class Checks extends View {
 
   commentRows(pr, t) {
     const tree = pr.tree, id = `comments-${pr.number}`;
-    const rows = [this.foldRow(id, 1, tree.count > 0, t).child(div().flex_1().font_medium().text_color(t.muted).child("Comments"))
+    const rows = [this.foldRow(id, 0, tree.count > 0, t).child(div().flex_1().font_medium().text_color(t.muted).child("Comments"))
       .when(Boolean(tree.unknown), (el) => el.child(div().flex_none().text_size(11.5).text_color(t.dim).child("not loaded")))
-      .child(this.commentSlot(tree.count, t)).child(div().w(18).flex_none())];
+      .child(commentSlot(tree.count, t))];
     if (!this.fold(id, tree.count > 0)) return rows;
     for (const reviewer of tree.open) {
       const by = `by-${pr.number}-${reviewer.login}`, busy = pr.reviewing && reviewer.login === "coderabbitai";
-      rows.push(this.foldRow(by, 2, true, t).child(div().flex_none().child(reviewer.name))
+      rows.push(this.foldRow(by, 1, true, t).child(div().flex_none().child(reviewer.name))
         .when(busy, (el) => el.child(svg(lucide("loader")).size(12).flex_none().text_color(t.ansi3).spin(900)).child(div().flex_none().text_size(11.5).text_color(t.ansi3).child("reviewing…")))
         .child(div().flex_1())
         .child(div().flex_none().text_size(11.5).text_color(t.dim).child(`${reviewer.rows.length} open`)));
-      if (this.fold(by, true)) reviewer.rows.forEach((thread, at) => rows.push(this.threadRow(pr, `${by}-${at}`, 3, thread, t)));
+      if (this.fold(by, true)) reviewer.rows.forEach((thread, at) => rows.push(this.threadRow(pr, `${by}-${at}`, 2, thread, t)));
     }
     if (tree.resolved.length) {
       const done = `resolved-${pr.number}`;
-      rows.push(this.foldRow(done, 2, false, t).child(div().flex_1().text_color(t.dim).child(`${tree.resolved.length} resolved`)));
-      if (this.fold(done, false)) tree.resolved.forEach((thread, at) => rows.push(this.linkRow(`${done}-${at}`, 3, null, t).text_color(t.muted)
+      rows.push(this.foldRow(done, 1, false, t).child(div().flex_1().text_color(t.dim).child(`${tree.resolved.length} resolved`)));
+      if (this.fold(done, false)) tree.resolved.forEach((thread, at) => rows.push(this.linkRow(`${done}-${at}`, 2, null, t).text_color(t.muted)
         .cursor_pointer().hover((s) => s.bg(t.hover)).on_click(() => this.openThread(pr, thread))
         .on_mouse_down("right", (_e, cx) => { cx.stop_propagation(); this.menu(pr, thread, true); })
         .child(mark("passed", t)).child(div().flex_1().min_w(0).truncate().child(thread.title))));
@@ -183,33 +161,24 @@ export default class Checks extends View {
     return rows;
   }
 
+  // The PR's own row, which opens it on GitHub, then its checks and its comments.
   prRows(pr, t) {
-    const id = `pr-${pr.number}`, current = Boolean(pr.current), color = current ? t.foreground : t.muted;
-    // Until someone folds it by hand, a group is open when it has something to do: a failed job, an open thread.
-    const open = current || pr.summary.failed > 0 || pr.summary.open > 0;
-    const head = this.foldRow(id, 0, open, t).when(current, (el) => el.font_medium())
-      .child(div().flex_none().text_color(color).child(`#${pr.number}`))
-      .child(div().flex_1().min_w(0).truncate().text_color(color).child(pr.title ?? ""))
-      .child(this.checkSlot(pr.summary, t)).child(this.commentSlot(pr.summary.open, t))
-      .child(div().id(`open-${pr.number}`).p(3).flex_none().rounded(5).text_color(t.dim).hover((s) => s.bg(t.raised).text_color(t.foreground)).tooltip("Open the PR on GitHub")
-        .on_mouse_down("left", stop)
-        .on_click((_e, cx) => { cx.stop_propagation(); exec("open", [pr.url]); })
-        .child(svg("mods/conductr-tabs/arrow-up-right.svg").size(12)));
-    return this.fold(id, open) ? [head, ...this.checkRows(pr, t), ...this.commentRows(pr, t)] : [head];
+    const head = h_flex().id(`pr-${pr.number}`).h(28).flex_none().pl(8).pr(8).gap(6).items_center().rounded(7).font_medium()
+      .cursor_pointer().hover((s) => s.bg(t.hover)).tooltip("Open the PR on GitHub").on_click(() => exec("open", [pr.url]))
+      .child(div().flex_none().child(`#${pr.number}`))
+      .child(div().flex_1().min_w(0).truncate().child(pr.title ?? ""))
+      .child(svg("mods/conductr-tabs/arrow-up-right.svg").size(12).flex_none().text_color(t.dim));
+    return [head, ...this.checkRows(pr, t), ...this.commentRows(pr, t)];
   }
 
   render() {
-    const t = theme(), shown = stack(), rows = (shown?.prs ?? []).flatMap((pr) => this.prRows(pr, t));
+    const t = theme(), shown = shownBranch(), rows = shown.pr ? this.prRows(shown.pr, t) : [];
     const repo = shared("conductr-spaces.current")?.git;
-    const empty = shown ? `No open pull request for ${shown.branch}` : repo === null ? "Not a git repository" : "Loading checks…";
+    const empty = shown.stack?.prs ? `No pull request for ${shown.branch}` : repo === null ? "Not a git repository" : "Loading checks…";
     return v_flex().id("checks").size_full().min_h(0).rounded(10).overflow_hidden().bg(t.background).border_1().border_color(t.border).text_color(t.foreground).text_size(13)
+      .children([stackList(t)].filter(Boolean))
       .child(h_flex().h(42).flex_none().pl(8).pr(10).gap(8).items_center().border_b(1).border_color(t.border)
-        .child(panelTabs(t, "checks"))
-        .child(div().flex_1())
-        .child(div().id("checks-refresh").size(24).flex_none().flex().items_center().justify_center().rounded(6).text_color(t.dim)
-          .cursor_pointer().hover((s) => s.bg(t.hover).text_color(t.foreground)).tooltip("Ask GitHub again")
-          .on_click(() => setShared("conductr-spaces.refresh", Date.now()))
-          .child(svg(lucide("refresh-cw")).size(13))))
+        .child(panelTabs(t, "checks")))
       // overflow_y_scrollbar() wraps the list, so its flex sizing never reached the panel's layout.
       .child(div().flex_1().min_h(44).relative()
         .child(v_flex().id("checks-list").absolute().inset_0().overflow_y_scroll().p(6).children(rows)
