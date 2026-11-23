@@ -158,6 +158,8 @@ function items(p, git, agents, recents, shift = false) {
         ...(tg.pr ? [["Open PR on GitHub", "exec", { cmd: "open", args: [tg.pr] }, { icon: "mods/conductr-menu/external.svg" }]] : []),
         // The Linear app, and the browser on a computer without it.
         ...(tg.issue ? [["Open issue in Linear", "exec", { cmd: "sh", args: ["-c", 'open "$0" || open "$1"', tg.issue.app, tg.issue.web] }, { icon: "mods/conductr-menu/external.svg" }]] : []),
+        // The Issue tab links the picked branch, so the row is picked first.
+        ...(tg.link ? [["Link Linear issue…", "link-issue", { pick: { space: tg.space, branch: tg.branch, head: tg.head } }, { icon: "mods/conductr-settings/lucide/link.svg" }]] : []),
         ["Copy branch name", "copy", { text: tg.branch }, { group: true, icon: "mods/conductr-menu/copy.svg" }],
       ];
     case "pr":
@@ -390,6 +392,8 @@ export default class Menu extends View {
     else if (it[1] === "set-shared") setShared(it[2].key, { ...it[2].value, at: Date.now() });
     // conductr-issue opens its link field when this time is new.
     else if (it[1] === "link-issue") {
+      const pick = it[2].pick;
+      if (pick) setShared("conductr-stack.picked", { ...shared("conductr-stack.picked"), [pick.space]: { branch: pick.branch, head: pick.head } });
       run("layout.select", { stack: "panel-body", child: "issue" });
       run("layout.show", { id: "panel" });
       setShared("conductr-issue.link", Date.now());

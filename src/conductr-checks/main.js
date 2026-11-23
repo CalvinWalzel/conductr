@@ -9,7 +9,7 @@ import { v_flex, h_flex, Scrollbar } from "gpui-base";
 import { spaces, panes, exec, theme, shared, setShared, run, notify, openOverlay, nextCommand } from "herdr";
 import { fixPrompt } from "../shared/fix-prompt.js";
 import { panelTabs } from "../shared/panel-tabs.js";
-import { shownBranch, panelCards, refreshTool, checkSlot, commentSlot } from "../shared/stack-list.js";
+import { shownBranch, panelCards, checkSlot, commentSlot } from "../shared/stack-list.js";
 
 const lucide = (name) => `mods/conductr-settings/lucide/${name}.svg`;
 
@@ -177,7 +177,7 @@ export default class Checks extends View {
     const empty = shown.stack?.prs ? `No pull request for ${shown.branch}` : repo === null ? "Not a git repository" : "Loading checks…";
     return panelCards(t, v_flex().id("checks").flex_1().min_h(0).rounded(10).overflow_hidden().bg(t.background).border_1().border_color(t.border).text_color(t.foreground).text_size(13)
       .child(h_flex().h(42).flex_none().pl(8).pr(10).gap(8).items_center().border_b(1).border_color(t.border)
-        .child(panelTabs(t, "checks")).child(div().flex_1()).child(refreshTool(t)))
+        .child(panelTabs(t, "checks")))
       // overflow_y_scrollbar() wraps the list, so its flex sizing never reached the panel's layout.
       .child(div().flex_1().min_h(44).relative()
         .child(v_flex().id("checks-list").absolute().inset_0().overflow_y_scroll().p(6).children(rows)

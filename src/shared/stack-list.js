@@ -36,8 +36,8 @@ const canCheckOut = (view, entry) => !entry.gone && entry.name !== view.head;
 
 function menu(view, entry, key) {
   const workspace = shared(DIRECTORY)?.workspace;
-  openOverlay({ mod: "conductr-menu", kind: "popup", width: 230, height: 170, props: { tab: "branch", target: { space: view.space, branch: entry.name,
-    checkout: canCheckOut(view, entry), pr: entry.pr?.url ?? null, issue: key && workspace ? issueLinks(workspace, key) : null } } });
+  openOverlay({ mod: "conductr-menu", kind: "popup", width: 230, height: 200, props: { tab: "branch", target: { space: view.space, branch: entry.name, head: view.head,
+    checkout: canCheckOut(view, entry), link: Boolean(workspace) && !entry.trunk && !entry.gone, pr: entry.pr?.url ?? null, issue: key && workspace ? issueLinks(workspace, key) : null } } });
 }
 
 // A fixed-width slot, empty when there is nothing to show, so the columns line up.
@@ -55,6 +55,15 @@ export function checkSlot(summary, t) {
 
 export function commentSlot(count, t) {
   return count > 0 ? slot(svg(lucide("message-square")).size(12), t.muted, String(count)) : slot();
+}
+
+// On the trunk's row, whose right side is free: has conductr-spaces ask GitHub and Linear again.
+function refreshTool(t) {
+  return div().id("stack-refresh").size(22).flex_none().flex().items_center().justify_center().rounded(6).text_color(t.dim)
+    .cursor_pointer().hover((s) => s.bg(t.hover).text_color(t.foreground)).tooltip("Ask GitHub and Linear again")
+    .on_mouse_down("left", (_e, cx) => cx.stop_propagation())
+    .on_click((_e, cx) => { cx.stop_propagation(); setShared("conductr-spaces.refresh", Date.now()); })
+    .child(svg(lucide("refresh-cw")).size(13));
 }
 
 // A row is named as its worktree is in the sidebar (shared/issue.js): the issue's key and title, else
@@ -82,17 +91,10 @@ function row(view, entry, index, t) {
     .child(h_flex().flex_1().min_w(0).gap(4)
       .child(div().min_w(0).truncate().text_color(entry.gone ? t.dim : head || shown ? t.foreground : t.muted).when(head, (el) => el.font_medium()).child(label))
       .when(Boolean(entry.trunk), (el) => el.child(div().flex_none().text_color(t.dim).child("(trunk)"))))
+    .when(Boolean(entry.trunk), (el) => el.child(refreshTool(t)))
     .when(Boolean(entry.restack), (el) => el.child(div().flex_none().text_size(12).text_color(t.blocked).child("⚠")))
     .when(Boolean(pr), (el) => el.child(div().flex_none().text_size(11).text_color(prColor).child(`#${pr.number}`))
       .child(checkSlot(pr.summary, t)).child(commentSlot(pr.summary.open, t)));
-}
-
-// For the header of a tab that shows what GitHub and Linear say: has conductr-spaces ask them again.
-export function refreshTool(t) {
-  return div().id("panel-refresh").size(24).flex_none().flex().items_center().justify_center().rounded(6).text_color(t.dim)
-    .cursor_pointer().hover((s) => s.bg(t.hover).text_color(t.foreground)).tooltip("Ask GitHub and Linear again")
-    .on_click(() => setShared("conductr-spaces.refresh", Date.now()))
-    .child(svg(lucide("refresh-cw")).size(13));
 }
 
 // The list's card, or null where there is no stack to show (no repo, a detached HEAD, not read yet).
