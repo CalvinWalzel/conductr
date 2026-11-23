@@ -2,7 +2,7 @@ import { View, div, svg } from "gpui-kit";
 import { v_flex, h_flex, InputState, Input, Scrollbar } from "gpui-base";
 import { spaces, panes, exec, watchFolder, theme, shared, setShared, run, openOverlay, nextCommand, notify } from "herdr";
 import { panelTabs } from "../shared/panel-tabs.js";
-import { shownBranch, stackList } from "../shared/stack-list.js";
+import { shownBranch, panelCards } from "../shared/stack-list.js";
 
 // The right panel's Source Control tab, for the branch picked in the stack list above the tabs
 // (shared/stack-list.js). The checked-out branch shows its uncommitted changes with the commit field, and
@@ -257,19 +257,18 @@ export default class SourceControl extends View {
       .child(v_flex().id(id).absolute().inset_0().overflow_y_scroll().px(6).pb(6).children(rows)
         .when(!rows.length, (e) => e.child(div().p(8).text_color(t.dim).child(note))))
       .child(Scrollbar.vertical(id).absolute().inset_0());
-    const card = v_flex().id("changes").size_full().min_h(0).rounded(10).overflow_hidden().bg(t.background).border_1().border_color(t.border).text_color(t.foreground).text_size(13).track_focus(this.handle)
+    const card = v_flex().id("changes").flex_1().min_h(0).rounded(10).overflow_hidden().bg(t.background).border_1().border_color(t.border).text_color(t.foreground).text_size(13).track_focus(this.handle)
       .on_key_down((e, cx) => {
         if (e.key === "escape" && this.typing) { this.typing = false; this.handle.focus(); cx.stop_propagation(); cx.notify(); }
       })
-      .children([stackList(t)].filter(Boolean))
       .child(h_flex().h(42).flex_none().pl(8).pr(14).gap(8).items_center().border_b(1).border_color(t.border)
         .child(panelTabs(t, "changes")));
     const committedNote = this.committed?.error ?? (!range ? (shown.entry?.gone ? "Its branch is deleted" : "No parent branch to compare with") : this.committed ? "No committed changes" : "Loading…");
-    if (!mine) return card
+    if (!mine) return panelCards(t, card
       .child(h_flex().flex_none().px(14).pt(12).h(36).items_center().justify_between().children(this.sectionHead("Committed", committed, t)))
       // overflow_y_scrollbar() wraps the list, so its flex sizing never reached the panel's layout.
-      .child(scroll("committed-list", committed.map((f) => this.committedRow(f, range, t)), committedNote));
-    return card
+      .child(scroll("committed-list", committed.map((f) => this.committedRow(f, range, t)), committedNote)));
+    return panelCards(t, card
       .child(h_flex().flex_none().px(14).pt(12).h(36).items_center().justify_between().children(this.sectionHead("Changes", this.files, t)))
       .child(scroll("changes-list", this.files.map((f) => this.changeRow(f, t)), this.error || (this.loading ? "Loading changes…" : this.root ? "No uncommitted changes" : "No folder")))
       .when(this.limited, el => el.child(div().px(12).py(4).text_size(11).text_color(t.dim).child("Showing the first 1,000 changed files")))
@@ -284,6 +283,6 @@ export default class SourceControl extends View {
       .when(Boolean(this.note), (e) => e.child(div().px(10).pb(8).text_size(11).text_color(t.ansi1).child(this.note)))
       .child(h_flex().flex_none().p(10).gap(8).border_t(1).border_color(t.border)
         .child(div().id("commit-message").flex_1().min_w(0).h(32).px(10).flex().items_center().rounded(8).border_1().border_color(this.typing ? t.accent : t.border).cursor_text().on_mouse_down("left", (_e, cx) => cx.stop_propagation()).child(Input.new(this.input).h_full().text_size(12).text_color(t.foreground)))
-        .child(div().id("commit").h(32).px(14).flex().items_center().rounded(8).bg(enabled ? t.solid : t.raised).text_color(enabled ? t.solid_foreground : t.dim).text_size(12).when(enabled, (e) => e.cursor_pointer()).on_click((_e, cx) => this.commit(cx)).child(this.busy ? "Committing…" : "Commit")));
+        .child(div().id("commit").h(32).px(14).flex().items_center().rounded(8).bg(enabled ? t.solid : t.raised).text_color(enabled ? t.solid_foreground : t.dim).text_size(12).when(enabled, (e) => e.cursor_pointer()).on_click((_e, cx) => this.commit(cx)).child(this.busy ? "Committing…" : "Commit"))));
   }
 }

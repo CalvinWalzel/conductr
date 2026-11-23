@@ -1,4 +1,4 @@
-// The stack list at the top of the right panel's card, above its tabs: the checked-out branch's stack
+// The stack list, a card of its own above the right panel's tabs: the checked-out branch's stack
 // from conductr-spaces' store (conductr-spaces.stacks), one row per branch. A click picks a branch, and
 // Source Control, Checks and Issue then show that branch; a double-click has conductr-spaces check it
 // out. Each panel mod draws it, so it keeps no state of its own: the pick is shared state.
@@ -87,16 +87,23 @@ function row(view, entry, index, t) {
       .child(checkSlot(pr.summary, t)).child(commentSlot(pr.summary.open, t)));
 }
 
-// The list, or null where there is no stack to show (no repo, a detached HEAD, not read yet).
-export function stackList(t) {
+// For the header of a tab that shows what GitHub and Linear say: has conductr-spaces ask them again.
+export function refreshTool(t) {
+  return div().id("panel-refresh").size(24).flex_none().flex().items_center().justify_center().rounded(6).text_color(t.dim)
+    .cursor_pointer().hover((s) => s.bg(t.hover).text_color(t.foreground)).tooltip("Ask GitHub and Linear again")
+    .on_click(() => setShared("conductr-spaces.refresh", Date.now()))
+    .child(svg(lucide("refresh-cw")).size(13));
+}
+
+// The list's card, or null where there is no stack to show (no repo, a detached HEAD, not read yet).
+function stackList(t) {
   const view = shownBranch();
   if (!view.entries.length) return null;
-  return v_flex().id("stack").flex_none().max_h(240).overflow_y_scroll().px(6).pt(6).pb(8).border_b(1).border_color(t.border)
-    .child(h_flex().h(28).flex_none().pl(8).pr(2).items_center()
-      .child(div().flex_1().text_size(13).font_medium().text_color(t.muted).child(view.stack.title))
-      .child(div().id("stack-refresh").size(24).flex_none().flex().items_center().justify_center().rounded(6).text_color(t.dim)
-        .cursor_pointer().hover((s) => s.bg(t.hover).text_color(t.foreground)).tooltip("Ask GitHub and Linear again")
-        .on_click(() => setShared("conductr-spaces.refresh", Date.now()))
-        .child(svg(lucide("refresh-cw")).size(13))))
-    .children(view.entries.map((entry, index) => row(view, entry, index, t)));
+  return v_flex().id("stack").flex_none().max_h(240).overflow_y_scroll().p(6).rounded(10).bg(t.background).border_1().border_color(t.border)
+    .text_color(t.foreground).text_size(13).children(view.entries.map((entry, index) => row(view, entry, index, t)));
+}
+
+// The right panel's body: the stack list's card, then `tab`, the open tab's card.
+export function panelCards(t, tab) {
+  return v_flex().size_full().min_h(0).gap(8).children([stackList(t)].filter(Boolean)).child(tab);
 }

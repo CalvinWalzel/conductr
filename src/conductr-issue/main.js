@@ -7,7 +7,7 @@ import { View, div, svg } from "gpui-kit";
 import { v_flex, h_flex, Scrollbar, InputState, Input, TextView } from "gpui-base";
 import { spaces, exec, theme, shared, openOverlay } from "herdr";
 import { panelTabs } from "../shared/panel-tabs.js";
-import { shownBranch, stackList } from "../shared/stack-list.js";
+import { shownBranch, panelCards, refreshTool } from "../shared/stack-list.js";
 import { keyOf, issueLinks } from "../shared/issue.js";
 import { DIRECTORY, ERROR } from "../shared/linear.js";
 
@@ -111,16 +111,16 @@ export default class Issue extends View {
         .when(linkable, (el) => el.child(action("issue-link", "Link Linear issue…", (_e, cx) => { this.startLink(git, branch); cx.notify(); })));
     const tool = (id, icon, tip, run) => div().id(id).size(24).flex_none().flex().items_center().justify_center().rounded(6).text_color(t.dim)
       .cursor_pointer().hover((s) => s.bg(t.hover).text_color(t.foreground)).tooltip(tip).on_click(run).child(svg(lucide(icon)).size(13));
-    return v_flex().id("issue").size_full().min_h(0).rounded(10).overflow_hidden().bg(t.background).border_1().border_color(t.border).text_color(t.foreground).text_size(13)
-      .children([stackList(t)].filter(Boolean))
+    return panelCards(t, v_flex().id("issue").flex_1().min_h(0).rounded(10).overflow_hidden().bg(t.background).border_1().border_color(t.border).text_color(t.foreground).text_size(13)
       .child(h_flex().h(42).flex_none().pl(8).pr(10).gap(4).items_center().border_b(1).border_color(t.border)
         .child(panelTabs(t, "issue"))
         .child(div().flex_1())
-        .when(linkable, (el) => el.child(tool("issue-link-tool", "link", "Link this branch to a Linear issue", (_e, cx) => { this.input ? (this.input = null) : this.startLink(git, branch); cx.notify(); }))))
+        .when(linkable, (el) => el.child(tool("issue-link-tool", "link", "Link this branch to a Linear issue", (_e, cx) => { this.input ? (this.input = null) : this.startLink(git, branch); cx.notify(); })))
+        .child(refreshTool(t)))
       .when(Boolean(this.input), (el) => el.child(this.linkField(t)))
       // overflow_y_scrollbar() wraps the list, so its flex sizing never reached the panel's layout.
       .child(div().flex_1().min_h(44).relative()
         .child(v_flex().id("issue-list").absolute().inset_0().overflow_y_scroll().p(6).children([empty, ...(key ? this.issue(key, t) : [])].filter(Boolean)))
-        .child(Scrollbar.vertical("issue-list").absolute().inset_0()));
+        .child(Scrollbar.vertical("issue-list").absolute().inset_0())));
   }
 }
