@@ -208,7 +208,7 @@ export class Create {
       const branch = await freeBranch(branchBase(words, shared(PREFIX) ?? ""), async (name) =>
         (await exec("git", ["show-ref", "--verify", "--quiet", `refs/heads/${name}`], { cwd: repo.main, on: repo.machine })).code === 0);
       // An invisible window, so nothing shows and nothing waits on a click (conductr-worktree's quiet).
-      worktree = openOverlay({ mod: "conductr-worktree", kind: "window", frame: "none", width: 1, height: 1,
+      worktree = openOverlay({ mod: "conductr-worktree", kind: "window", frame: "none", width: 2, height: 2, at: { x: 0, y: 0 }, // up to 1 is a share of the window
         props: { folder: repo.main, machine: repo.machine, branch, tab, argv, task, quiet: true } });
     }
     this.model = model?.value ?? this.model;
