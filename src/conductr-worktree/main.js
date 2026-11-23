@@ -3,14 +3,21 @@
 // With { branch, quiet: true } (the Create screen) it makes the worktree without showing anything
 // or taking the keyboard, reports a failure as a notification, and sets the shared
 // "conductr-worktree.done" to { overlay, error } when it is done.
+// Remove checks the worktree, then hands the work to a quiet copy of itself in an invisible
+// window and closes: a dialog's tasks end with it. While that copy runs the archive script,
+// closes the space and removes the checkout, the shared "conductr-worktree.removing" has the
+// space's id (conductr-spaces shows it disabled), and a notification reports how it went.
 // Runs the repo's setup script in a Setup tab of a new worktree's space, and its archive
 // script before removing one (see conductr-settings for where they come from).
 
 import { View, div } from "gpui-kit";
 import { v_flex, h_flex, InputState, Input, Scrollbar } from "gpui-base";
-import { run, props, closeOverlay, theme, spaces, panes, exec, home, appHome, shared, setShared, readTextFile, notify } from "herdr";
+import { run, props, openOverlay, closeOverlay, theme, spaces, panes, exec, home, appHome, shared, setShared, readTextFile, notify } from "herdr";
 import { repoKey } from "../shared/repo-key.js";
 import { repoScripts } from "../shared/scripts.js";
+
+// { [spaceId]: startedAtMs } for each worktree that a quiet copy is removing.
+const REMOVING = "conductr-worktree.removing";
 
 // Where a space is now: its first terminal's live folder, else where it was made.
 function place(s, all = panes()) {
@@ -186,8 +193,10 @@ export default class Worktree extends View {
         // The repo is set last: Enter does nothing until the warnings it consents to are known.
         const repo = await repoOf(this.folder, this.on);
         if (repo && props().action === "remove") {
-          this.dirty = (await git(repo.top, ["--no-optional-locks", "-c", "core.fsmonitor=false", "status", "--porcelain"], this.on)).out !== "";
-          this.unpushed = (await submodules(repo.top, this.on)).unpushed;
+          if (!this.quiet) {
+            this.dirty = (await git(repo.top, ["--no-optional-locks", "-c", "core.fsmonitor=false", "status", "--porcelain"], this.on)).out !== "";
+            this.unpushed = (await submodules(repo.top, this.on)).unpushed;
+          }
           if (props().deleteBranch) this.branch = (await git(repo.top, ["branch", "--show-current"], this.on)).out || null;
         }
         if (repo && this.opening) this.list = await checkouts(repo, this.on);
@@ -200,7 +209,7 @@ export default class Worktree extends View {
           this.handle.focus();
           if (props().action !== "remove") cx.timer.after(100, () => this.input.focus());
         }
-        if (props().branch) await this.work(cx);
+        if (this.quiet || props().branch) await this.work(cx);
       } catch (error) { this.repo = null; this.error = String(error); cx.notify(); }
       if (this.quiet && (this.error || !this.repo)) {
         this.error ||= `${this.folder} is not in a git repository.`;
@@ -214,13 +223,18 @@ export default class Worktree extends View {
     return spaces().find((s) => s.id === p.space) ?? (p.folder ? { folder: p.folder, machine: p.machine ?? null, name: "" } : undefined);
   }
 
+  // Every finish calls this, and Herdr calls it when the window goes (on quit too).
   close() {
     if (this.quiet) setShared("conductr-worktree.done", { overlay: props().overlay, error: this.error });
+    if (this.quiet && props().action === "remove") {
+      const { [props().space]: _done, ...rest } = shared(REMOVING) ?? {};
+      setShared(REMOVING, rest);
+    }
     closeOverlay(props().overlay);
   }
 
   fail() {
-    notify({ title: "Couldn't create the worktree", body: this.error, level: "error" });
+    notify({ title: props().action === "remove" ? "Couldn't remove the worktree" : "Couldn't create the worktree", body: this.error, level: "error" });
     this.close();
   }
 
@@ -281,7 +295,9 @@ export default class Worktree extends View {
     else run("space.new", { folder: c.path, machine: this.on ?? "" });
   }
 
+  // The dialog checks, then hands off to a quiet copy (see the top).
   async remove() {
+    if (this.quiet) return this.removeNow();
     const s = this.space();
     const status = await git(this.repo.top, ["--no-optional-locks", "-c", "core.fsmonitor=false", "status", "--porcelain"], this.on);
     if (!status.ok) return status.err || "git status failed.";
@@ -293,17 +309,30 @@ export default class Worktree extends View {
     this.dirty ||= status.out !== "";
     this.unpushed = [...new Set([...this.unpushed, ...unpushed])];
     if (changed) return "It changed since this opened. Enter again removes it anyway.";
-    const archive = !this.archived && await script("archive", this.repo, this.repo.top, this.on);
+    setShared(REMOVING, { ...shared(REMOVING), [s.id]: Date.now() });
+    openOverlay({ mod: "conductr-worktree", kind: "window", frame: "none", width: 2, height: 2, at: { x: 0, y: 0 }, // up to 1 is a share of the window
+      props: { space: s.id, action: "remove", deleteBranch: props().deleteBranch, force: this.dirty || mods.length > 0, quiet: true } });
+    if (s.active) run("space.next");
+    return "";
+  }
+
+  async removeNow() {
+    const id = props().space;
+    const name = this.space()?.name || this.repo.top.split("/").pop();
+    const archive = await script("archive", this.repo, this.repo.top, this.on);
     if (archive) {
-      this.archived = true;
       const r = await exec("sh", interactive(scriptArgs(archive, this.repo.main, this.repo.top)), { cwd: this.repo.top, on: this.on, timeout: 600_000 }).catch((error) => ({ code: 1, stderr: String(error) }));
-      if (r.code !== 0) return `The archive script failed: ${((r.stderr || r.stdout) ?? "").trim().split("\n").slice(-3).join(" ")} Enter again removes it anyway.`;
+      if (r.code !== 0) return `The archive script failed: ${((r.stderr || r.stdout) ?? "").trim().split("\n").slice(-3).join(" ")} The worktree is kept.`;
     }
-    // Terminals first: a shell sitting in the folder keeps it busy on Windows.
-    run("space.close", { id: s.id, confirmed: true });
-    const force = this.dirty || mods.length > 0;
-    const r = await git(this.repo.main, ["worktree", "remove", ...(force ? ["--force"] : []), this.repo.top], this.on, 600_000);
+    // A shell sitting in the folder keeps it busy on Windows, so close terminals first there.
+    // Elsewhere the space stays (shown as removing) until the checkout is gone.
+    const closeSpace = () => spaces().some((s) => s.id === id) && run("space.close", { id, confirmed: true });
+    const windows = /^[A-Za-z]:[\\/]/.test(this.repo.top);
+    if (windows) closeSpace();
+    const r = await git(this.repo.main, ["worktree", "remove", ...(props().force ? ["--force"] : []), this.repo.top], this.on, 600_000);
     if (!r.ok) return r.err || "git worktree remove failed.";
+    closeSpace();
+    notify({ title: `Removed worktree ${name}`, level: "success" });
     if (!props().deleteBranch || !this.branch) return "";
     const b = await git(this.repo.main, ["branch", "-D", this.branch], this.on);
     if (!b.ok) notify({ title: `Couldn't delete branch ${this.branch}`, body: b.err, level: "error" });

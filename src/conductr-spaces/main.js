@@ -11,6 +11,10 @@ import { repoKey } from "../shared/repo-key.js";
 import { jobs, checkCounts, reviewers, reviewing, summary, repoOf } from "./prs.js";
 
 const PICK_FOLDER = "conductr-menu.pick-folder";
+// Spaces whose worktree conductr-worktree is removing: { [spaceId]: startedAtMs }.
+const REMOVING = "conductr-worktree.removing";
+// ponytail: the age limit clears an entry that a crash left behind (the archive and remove each time out at 10 min).
+const removing = (id) => Date.now() - (shared(REMOVING)?.[id] ?? 0) < 30 * 60_000;
 // The main area's stack: the tab ("main") or conductr-chat's Create screen ("create").
 const MAIN_STACK = "main-stack";
 const creating = () => find(layout(), MAIN_STACK)?.active === "create";
@@ -663,10 +667,10 @@ export default class Spaces extends View {
     const foldedRepos = new Set(listed.filter((r) => isMain(r) && this.foldedSpaces.has(r.w.id)).map((r) => r.g.repo));
     const rows = listed.filter((r) => !(r.tree && foldedRepos.has(r.g.repo)));
     const ps = panes(), all = terminals();
-    const draw = (r) => (collapsed ? [this.mark("space", r.w.active, this.compact(r, t))] : [
+    const draw = (r) => (collapsed ? [this.mark("space", r.w.active, this.compact(r, t))] : this.removable(r.w.id, [
       this.mark("space", r.w.active, this.row({ ...r, count: (r.w.tabs?.length ?? 0) + worktrees(r) }, t)),
       ...(this.foldedSpaces.has(r.w.id) ? [] : (r.w.tabs ?? []).flatMap((c) => this.tabRows(r, c, ps, all, t))),
-    ]);
+    ], t));
     const remote = [...new Set([...rows.map(r => r.w.machine).filter(Boolean), ...this.machines.map(m => m.name), ...Object.keys(this.reconnecting)])].sort();
     const loading = m => {
       const layout = machines().find(k => k.name === m)?.layout;
@@ -774,11 +778,11 @@ export default class Spaces extends View {
         .when(folded && mine.length > 0, (el) => el.child(div().font_normal().text_size(11.5).text_color(t.muted).child(String(mine.length))))
         .when(hovered, (el) => el.child(svg(`mods/workspace-chrome/chevron-${folded ? "right" : "down"}.svg`).size(11).flex_none().text_color(t.muted)));
       if (folded) return [head];
-      return [head, ...mine.flatMap((r) => [
+      return [head, ...mine.flatMap((r) => this.removable(r.w.id, [
         this.mark("space", r.w.active, this.statusRow(r, owner(r), group, ids, t)),
         // Tabs one level under the row, with guides from the row's avatar down (none under headers).
         ...(this.foldedSpaces.has(r.w.id) ? [] : (r.w.tabs ?? []).flatMap((c) => this.tabRows({ ...r, tree: "status", first: 1 }, c, ps, all, t))),
-      ])];
+      ], t))];
     });
   }
 
@@ -902,6 +906,21 @@ export default class Spaces extends View {
           .child(this.foldControl(w, count ?? 0, this.hovered === `space-${w.id}`, t))
           .child(div().flex_1()),
       );
+  }
+
+  // A space whose worktree is being removed keeps its rows as they are, dimmed, under a cover
+  // that takes every press and shows a spinner on the space's row.
+  removable(id, rows, t) {
+    if (!removing(id)) return rows;
+    const stop = (_e, cx) => cx.stop_propagation();
+    return [div().id(`removing-${id}`).relative().flex_none()
+      .child(v_flex().opacity(0.5).children(rows))
+      .child(h_flex().id(`removing-cover-${id}`).absolute().inset_0().justify_end().items_start().pr(8)
+        .on_mouse_down("left", stop).on_mouse_down("right", stop).on_mouse_move(stop)
+        .child(h_flex().h(ROW).items_center()
+          .child(h_flex().gap(5).px(6).py(2).items_center().rounded(5).bg(t.chrome).text_size(11.5).text_color(t.muted)
+            .child(svg("mods/workspace-chrome/spinner.svg").size(12).flex_none().spin(900))
+            .child("Removing…"))))];
   }
 
   // Which row the pointer is on: rows draw their own inset highlight (see highlight()).
@@ -1091,8 +1110,9 @@ export default class Spaces extends View {
       .justify_center()
       .items_center()
       .when(w.active, (el) => el.bg(t.selected))
-      .when(!w.active, (el) => el.hover((s) => s.bg(t.hover)))
-      .on_click(() => run("space.select", { id: w.id }))
+      .when(removing(w.id), (el) => el.opacity(0.5))
+      .when(!removing(w.id), (el) => el.on_click(() => run("space.select", { id: w.id }))
+        .when(!w.active, (el) => el.hover((s) => s.bg(t.hover))))
       .child(div().text_color(w.active ? t.foreground : t.muted).child(String(i + 1)))
       .child(div().absolute().right(5).text_color(tone(t, w.status)).child(glyph(w.status))));
   }
