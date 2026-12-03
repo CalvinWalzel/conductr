@@ -20,9 +20,9 @@ import { repoScripts } from "../shared/scripts.js";
 
 // { [spaceId]: startedAtMs } for each worktree that a quiet copy is removing.
 const REMOVING = "conductr-worktree.removing";
-// Settles when the last removal started is done. Every quiet copy shares it, so removals
-// run one after the other: several at once slow each other down on disk.
-let removals = Promise.resolve();
+// The spaces whose quiet copies are removing, in order; only the first one works. Every copy
+// shares it, so removals run one after the other: several at once slow each other down on disk.
+const queue = [];
 
 // Where a space is now: its first terminal's live folder, else where it was made.
 function place(s, all = panes()) {
@@ -231,7 +231,7 @@ export default class Worktree extends View {
 
   // Every finish calls this, and Herdr calls it when the window goes (on quit too).
   close() {
-    this.removed?.();
+    if (queue.includes(props()?.space) && this.quiet) queue.splice(queue.indexOf(props().space), 1); // also when the window goes mid-removal
     if (this.quiet) setShared("conductr-worktree.done", { overlay: props().overlay, error: this.error });
     if (this.quiet && props().action === "remove") {
       const { [props().space]: _done, ...rest } = shared(REMOVING) ?? {};
@@ -335,10 +335,10 @@ export default class Worktree extends View {
   }
 
   async removeNow() {
-    const earlier = removals;
-    removals = new Promise((resolve) => { this.removed = resolve; }); // close() settles it, also when the window goes mid-removal
-    await earlier;
     const id = props().space;
+    queue.push(id);
+    // Polled: a copy that awaits a promise another copy settles never wakes.
+    while (queue[0] !== id) await new Promise((resolve) => this.cx.timer.after(500, () => resolve()));
     setShared(REMOVING, { ...shared(REMOVING), [id]: Date.now() }); // the row's cover lasts from its turn, not from when it was queued
     const name = this.space()?.name || this.repo.top.split("/").pop();
     const archive = await script("archive", this.repo, this.repo.top, this.on);
