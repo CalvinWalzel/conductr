@@ -229,6 +229,7 @@ export default class Spaces extends View {
     this.over = null;
     this.scroll = ScrollHandle.new(); // the list's position: the active row is brought into view through it
     this.activeAt = -1; // the active row's place among the list's children, -1 when not drawn
+    this.browsing = false; // the list was scrolled by hand since the active row last changed
     this.marks = {}; // see mark()
     this.machines = [];
     this.summaries = stored("tabs.summaries", {}); // see tabRow()
@@ -1329,9 +1330,11 @@ export default class Spaces extends View {
     this.marks = {};
     const list = this.grouped(t, collapsed);
     this.activeAt = list.indexOf(this.marks.row ?? this.marks.space ?? null);
-    // Bring the active row into view when it, or its place in the list, changes; a row already in view stays put.
+    // Bring the active row into view when it changes, and when its place in the list changes
+    // unless the list was scrolled by hand since; a row already in view stays put.
     const active = this.marks.row || this.marks.space ? `${focused()?.space}/${focused()?.tab}/${focused()?.pane}` : null;
-    if (active !== this.revealed || this.activeAt !== this.revealedAt) {
+    if (active !== this.revealed) this.browsing = false;
+    if (active !== this.revealed || (this.activeAt !== this.revealedAt && !this.browsing)) {
       this.revealed = active;
       this.revealedAt = this.activeAt;
       if (this.activeAt >= 0) this.scroll.scroll_to_item(this.activeAt);
@@ -1355,7 +1358,8 @@ export default class Spaces extends View {
             .child("⋯"))))
       .child(v_flex().flex_1().min_h(0).px(collapsed ? 0 : 8).pb(14).overflow_y_scrollbar().mode("always").track_scroll(this.scroll)
         // A block above growing, or the window resizing, shrinks this list and can push the active row out.
-        .on_size_change((_size, cx) => { if (this.activeAt >= 0) { this.scroll.scroll_to_item(this.activeAt); cx.notify(); } })
+        .on_size_change((_size, cx) => { if (this.activeAt >= 0 && !this.browsing) { this.scroll.scroll_to_item(this.activeAt); cx.notify(); } })
+        .on_scroll_wheel(() => { this.browsing = true; })
         .on_mouse_up("left", (_e, cx) => { this.pressed = null; this.dragTab = null; this.overTab = null; this.dragRow = null; this.overRow = null; cx.notify(); })
         .children(list));
   }
