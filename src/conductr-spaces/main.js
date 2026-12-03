@@ -229,6 +229,9 @@ export default class Spaces extends View {
     this.over = null;
     this.scroll = ScrollHandle.new(); // the list's position: the active row is brought into view through it
     this.activeAt = -1; // the active row's place among the list's children, -1 when not drawn
+    this.selected = new Set(); // space ids picked with shift-click, for the menu's Remove worktrees
+    this.anchor = null; // the first one shift-clicked: a range runs from it
+    this.order = []; // the space rows drawn, top to bottom
     this.browsing = false; // the list was scrolled by hand since the active row last changed
     this.marks = {}; // see mark()
     this.machines = [];
@@ -772,10 +775,25 @@ export default class Spaces extends View {
     });
   }
 
+  // A press on a space row: true when the selection took it, so it is no click or drag.
+  // Shift selects from the first row shift-clicked to this one; a plain press drops a selection.
+  selecting(id, e, cx) {
+    if (!e.modifiers.shift && !this.selected.size) return false;
+    const from = this.order.indexOf(this.anchor), to = this.order.indexOf(id);
+    if (!e.modifiers.shift) { this.selected = new Set(); this.anchor = null; }
+    else if (from === -1) { this.selected = new Set([id]); this.anchor = id; }
+    else this.selected = new Set(this.order.slice(Math.min(from, to), Math.max(from, to) + 1));
+    cx.notify();
+    return true;
+  }
+
   menu(w, shift = false) {
+    // A right-click inside a selection offers to remove its worktrees.
+    const ps = panes();
+    const selected = this.selected.has(w.id) ? spaces().filter((s) => this.selected.has(s.id) && this.git[where(s, ps)]?.linked).map((s) => s.id) : [];
     // A popup is as tall as its items; height is only the most.
     // Flyout: room on the right for Set status's submenu.
-    openOverlay({ mod: "conductr-menu", kind: "popup", frame: "none", width: 400, height: 380, props: { tab: "space", target: { id: w.id }, flyout: true, shift } });
+    openOverlay({ mod: "conductr-menu", kind: "popup", frame: "none", width: 400, height: 380, props: { tab: "space", target: { id: w.id }, flyout: true, shift, selected } });
   }
 
   orderingDue(now) {
@@ -963,6 +981,8 @@ export default class Spaces extends View {
   statusRow({ w, g }, owner, group, ids, t) {
     const id = `status-${w.id}`;
     const at = group.indexOf(w.id), from = this.dragRow ? group.indexOf(this.dragRow) : -1;
+    const picked = this.selected.has(w.id);
+    this.order.push(w.id);
     return h_flex()
       .relative()
       .id(id)
@@ -976,13 +996,13 @@ export default class Spaces extends View {
       .text_size(FONT)
       .text_color(t.muted)
       .on_hover((hovered, cx) => this.hover(id, hovered, cx))
-      .when(this.hovered === id, (el) => el.child(highlight(t.hover)))
+      .when(picked || this.hovered === id, (el) => el.child(highlight(picked ? t.selected : t.hover)))
       .when(this.dragRow === w.id && this.overRow !== w.id, (el) => el.opacity(0.5))
       .when(from !== -1 && this.overRow === w.id && from !== at, (el) => el.child(
         div().absolute().left(0).right(0).h(2).bg(t.accent)
           .when(from < at, (line) => line.bottom(0))
           .when(from > at, (line) => line.top(0))))
-      .on_mouse_down("left", () => { this.dragRow = w.id; this.overRow = w.id; })
+      .on_mouse_down("left", (e, cx) => { if (this.selecting(w.id, e, cx)) return; this.dragRow = w.id; this.overRow = w.id; })
       .on_mouse_move((_e, cx) => {
         // Only within its status: another status's rows aren't drop targets.
         const over = this.dragRow && group.includes(this.dragRow) ? w.id : null;
@@ -1020,6 +1040,8 @@ export default class Spaces extends View {
 
   row({ w, i, g, tree, count }, t) {
     const fromIndex = this.pressed === null ? -1 : spaces().findIndex(s => s.id === this.pressed);
+    const picked = this.selected.has(w.id);
+    this.order.push(w.id);
     return v_flex()
       .relative()
       .id(`space-${w.id}`)
@@ -1028,14 +1050,15 @@ export default class Spaces extends View {
       .flex_none()
       .justify_center()
       .on_hover((hovered, cx) => this.hover(`space-${w.id}`, hovered, cx))
-      .when(this.hovered === `space-${w.id}`, (el) => el.child(highlight(t.hover)))
+      .when(picked || this.hovered === `space-${w.id}`, (el) => el.child(highlight(picked ? t.selected : t.hover)))
       .when(this.pressed === w.id && this.over !== w.id, (el) => el.opacity(0.5))
       .when(this.pressed !== null && this.over === w.id && this.pressed !== w.id, (el) => el.child(
         div().absolute().left(0).right(0).h(2).bg(t.accent)
           .when(fromIndex < i, line => line.bottom(0))
           .when(fromIndex > i, line => line.top(0)),
       ))
-      .on_mouse_down("left", () => {
+      .on_mouse_down("left", (e, cx) => {
+        if (this.selecting(w.id, e, cx)) return;
         this.pressed = w.id;
         this.over = w.id;
       })
@@ -1328,6 +1351,8 @@ export default class Spaces extends View {
     }
     const create = creating();
     this.marks = {};
+    this.order = [];
+    for (const id of this.selected) if (!ids.has(id) || removing(id)) this.selected.delete(id);
     const list = this.grouped(t, collapsed);
     this.activeAt = list.indexOf(this.marks.row ?? this.marks.space ?? null);
     // Bring the active row into view when it changes, and when its place in the list changes

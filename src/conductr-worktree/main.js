@@ -7,6 +7,8 @@
 // window and closes: a dialog's tasks end with it. While that copy runs the archive script,
 // closes the space and removes the checkout, the shared "conductr-worktree.removing" has the
 // space's id (conductr-spaces shows it disabled), and a notification reports how it went.
+// With { spaces: [ids], action: "remove" } it asks once and starts a quiet copy for each, never
+// forced: git keeps a worktree that has changes, and that copy's notification says so.
 // Runs the repo's setup script in a Setup tab of a new worktree's space, and its archive
 // script before removing one (see conductr-settings for where they come from).
 
@@ -184,6 +186,7 @@ export default class Worktree extends View {
     this.unpushed = [];
     cx.spawn(async (cx) => {
       try {
+        if (props()?.spaces) { this.repo = {}; return cx.notify(); } // each quiet copy looks its own repo up
         if (this.on) {
           let result;
           try { result = await exec("sh", ["-c", 'printf %s "$HOME"'], { on: this.on }); } catch {}
@@ -302,6 +305,7 @@ export default class Worktree extends View {
   // The dialog checks, then hands off to a quiet copy (see the top).
   async remove() {
     if (this.quiet) return this.removeNow();
+    if (props().spaces) return this.removeMany();
     const s = this.space();
     const status = await git(this.repo.top, ["--no-optional-locks", "-c", "core.fsmonitor=false", "status", "--porcelain"], this.on);
     if (!status.ok) return status.err || "git status failed.";
@@ -320,11 +324,22 @@ export default class Worktree extends View {
     return "";
   }
 
+  removeMany() {
+    const ids = props().spaces.filter((id) => spaces().some((s) => s.id === id));
+    setShared(REMOVING, { ...shared(REMOVING), ...Object.fromEntries(ids.map((id) => [id, Date.now()])) });
+    for (const id of ids) openOverlay({ mod: "conductr-worktree", kind: "window", frame: "none", width: 2, height: 2, at: { x: 0, y: 0 },
+      props: { space: id, action: "remove", deleteBranch: props().deleteBranch, quiet: true } });
+    const stays = spaces().find((s) => !ids.includes(s.id));
+    if (stays && ids.includes(spaces().find((s) => s.active)?.id)) run("space.select", { id: stays.id });
+    return "";
+  }
+
   async removeNow() {
     const earlier = removals;
     removals = new Promise((resolve) => { this.removed = resolve; }); // close() settles it, also when the window goes mid-removal
     await earlier;
     const id = props().space;
+    setShared(REMOVING, { ...shared(REMOVING), [id]: Date.now() }); // the row's cover lasts from its turn, not from when it was queued
     const name = this.space()?.name || this.repo.top.split("/").pop();
     const archive = await script("archive", this.repo, this.repo.top, this.on);
     if (archive) {
@@ -433,9 +448,12 @@ export default class Worktree extends View {
     const s = this.space();
     const r = this.repo;
     const dropBranch = remove && props()?.deleteBranch;
-    const title = remove ? `Remove worktree ${s?.name ?? ""}${dropBranch ? " and its branch" : ""}?` : `New worktree${r ? ` of ${r.name}` : ""}`;
+    const many = remove && props()?.spaces;
+    const title = many ? `Remove ${many.length} worktrees${dropBranch ? " and their branches" : ""}?` : remove ? `Remove worktree ${s?.name ?? ""}${dropBranch ? " and its branch" : ""}?` : `New worktree${r ? ` of ${r.name}` : ""}`;
     const detail =
-      r === undefined
+      many
+        ? `Closes their spaces and deletes their checkouts, one after the other. ${dropBranch ? "Their local branches are deleted too." : "The branches stay."} A worktree with uncommitted or untracked files is kept.`
+        : r === undefined
         ? "…"
         : r === null
           ? `${this.folder ? tilde(this.folder, this.userHome) : "This folder"} is not in a git repository.`
@@ -446,7 +464,7 @@ export default class Worktree extends View {
                 ? `Closes the space, deletes ${tilde(r.top, this.userHome)} and deletes the local branch ${this.branch ?? "(detached: none)"}.`
                 : `Closes the space and deletes ${tilde(r.top, this.userHome)}. The branch stays.`
             : `A new space on a checkout in ${tilde(this.root, this.userHome)}/${r.name}/. A branch that exists is checked out; a new one starts from here.`;
-    const blocked = !r || (remove && !r.linked);
+    const blocked = !r || (remove && !many && !r.linked);
     // Same look as conductr-confirm's buttons; the hint is the key that does the same.
     const hint = (key) => div().text_size(12).opacity(0.7).child(key);
     const button = (id, children, bg, fg, border, onClick) =>

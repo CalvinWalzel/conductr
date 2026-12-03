@@ -228,8 +228,9 @@ function items(p, git, agents, recents, shift = false) {
         ...(git && space?.active ? [["Link Linear issue…", "link-issue", {}, { icon: "mods/conductr-settings/lucide/link.svg" }]] : []),
         // A fourth element starts a group ({ group: true }: a line above it) or sets the icon.
         ...(git ? [["New worktree", "worktree", { space: tg.id, action: "new" }, { group: true }], ["Open worktree", "worktree", { space: tg.id, action: "open" }]] : []),
-        // Shift: also delete the local branch.
-        ...(git?.kind === "linked" ? [shift
+        // Shift: also delete the local branch. `selected`: the worktrees of the sidebar's selection.
+        ...(p.selected?.length > 1 ? [[`Remove ${p.selected.length} worktrees${shift ? " and branches" : ""}`, "worktree", { spaces: p.selected, action: "remove", deleteBranch: shift }]]
+        : git?.kind === "linked" ? [shift
           ? ["Remove worktree and branch", "worktree", { space: tg.id, action: "remove", deleteBranch: true }]
           : ["Remove worktree", "worktree", { space: tg.id, action: "remove" }]] : []),
         ["New tab", "tab.new", { space: tg.id }, { group: true }],
